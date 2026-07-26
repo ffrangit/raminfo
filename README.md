@@ -30,9 +30,9 @@ Compilación:
 
 Clonar el repositorio:
 
-``git clone https://github.com/ffrangit/raminfo.git
+```git clone https://github.com/ffrangit/raminfo.git```
 
-cd raminfo```
+```cd raminfo```
 
 
 Compilar:
@@ -59,7 +59,5 @@ sudo raminfo
 
 ## Notas:
 
-- La información del módulo RAM se obtiene desde la interfaz SPD disponible en Linux.
-- La velocidad de memoria se obtiene mediante dmidecode.
 - El programa debe ejecutarse como root usando sudo.
-- Diseñado para sistemas Linux.
+- Diseñado para sistemas Linux, no esta probado ni se espera que funcione en otro SO.

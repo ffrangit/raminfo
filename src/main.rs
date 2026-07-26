@@ -15,7 +15,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if uid.trim() != "0" {
             eprintln!("Error: Ejecuta el programa como root.");
-            eprintln!("Ejemplo: sudo ./raminfo");
             std::process::exit(1);
         }
     }
