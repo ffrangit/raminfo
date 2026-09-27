@@ -1,0 +1,92 @@
+pub(crate) struct Options {
+    pub json: bool,
+    pub slot: Option<String>,
+    pub all: bool,
+    pub usage: bool,
+}
+
+pub(crate) enum Command {
+    Help,
+    Run(Options),
+}
+
+impl Options {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+        let mut options = Self {
+            json: false,
+            slot: None,
+            all: false,
+            usage: false,
+        };
+        let mut args = args.into_iter();
+
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--json" => options.json = true,
+                "--all" => options.all = true,
+                "--usage" => options.usage = true,
+                "--slot" => {
+                    if options.slot.is_some() {
+                        return Err("--slot solo puede indicarse una vez".to_owned());
+                    }
+                    let slot = args
+                        .next()
+                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                        .ok_or("--slot requiere un nombre de ranura")?;
+                    options.slot = Some(slot);
+                }
+                "--help" | "-h" => return Ok(Command::Help),
+                _ => {
+                    return Err(format!(
+                        "opción desconocida: {arg}. Usa --help para ver las opciones"
+                    ));
+                }
+            }
+        }
+        if options.usage && (options.slot.is_some() || options.all) {
+            return Err("--usage no se combina con --slot ni --all".to_owned());
+        }
+        Ok(Command::Run(options))
+    }
+}
+
+pub(crate) const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]\n\
+     raminfo --usage [--json]\n\
+\n\
+Opciones:\n\
+  --json          Muestra la salida como JSON.\n\
+  --slot NOMBRE   Muestra la ranura indicada (sin distinguir mayúsculas ASCII).\n\
+  --all           Incluye las ranuras vacías.\n\
+  --usage         Muestra el uso actual de RAM y swap sin requerir SMBIOS.\n\
+  -h, --help      Muestra esta ayuda.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_combined_options_and_rejects_missing_slot() {
+        let Command::Run(options) =
+            Options::parse(["--json", "--slot", "DIMM_A1", "--all"].map(str::to_owned)).unwrap()
+        else {
+            panic!("se esperaba una consulta");
+        };
+        assert!(options.json && options.all);
+        assert_eq!(options.slot.as_deref(), Some("DIMM_A1"));
+        assert!(Options::parse(["--slot".to_owned()]).is_err());
+        assert!(Options::parse(["--slot", "--all"].map(str::to_owned)).is_err());
+        assert!(Options::parse(["--slot", "-h"].map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn usage_accepts_json_but_not_slot_filters() {
+        let Command::Run(options) =
+            Options::parse(["--usage", "--json"].map(str::to_owned)).unwrap()
+        else {
+            panic!("se esperaba una consulta");
+        };
+        assert!(options.usage && options.json);
+        assert!(Options::parse(["--usage", "--all"].map(str::to_owned)).is_err());
+        assert!(Options::parse(["--usage", "--slot", "Slot A"].map(str::to_owned)).is_err());
+    }
+}

@@ -1,63 +1,82 @@
-## raminfo
+# raminfo
 
-Herramienta escrita en Rust para mostrar información de la memoria RAM en sistemas Linux.
+`raminfo` is a command-line tool for inspecting RAM on Linux. It reads memory module details from the SMBIOS table exposed by the kernel and current memory usage from `/proc/meminfo`. It does not require `dmidecode` or run other programs to collect this information.
 
-## Características:
+## What it shows
 
-- Detecta el tipo de memoria (DDR4/DDR5)
-- Muestra fabricante del módulo RAM
-- Muestra modelo del módulo
-- Obtiene la capacidad total de memoria
-- Muestra la velocidad de la RAM
+- Total memory visible to Linux, in GiB.
+- For each installed module: slot, bank, type, form factor, manufacturer, model, serial number, capacity, ranks, data and total widths, speeds, and voltages reported by the firmware.
+- Empty slots with `--all` and current RAM and swap usage with `--usage`.
 
-## Requisitos:
+Module details depend on what the firmware reports. When a value is missing, `raminfo` indicates that it is unavailable. Memory visible to Linux can be lower than installed capacity. A difference between total width and data width alone does not prove that ECC is enabled.
 
-- Linux
-- Rust para compilar
-- dmidecode instalado
+## Requirements
 
-Instalación de dmidecode:
+- Linux with `/sys/firmware/dmi/tables/DMI` available.
+- Rust with support for the 2024 edition and Cargo to build the program.
+- Permission to read the SMBIOS table. Many systems require `sudo`; `--usage` and `--help` do not read that table.
 
-Arch Linux:
+## Clone and build
 
-```sudo pacman -S dmidecode```
+```sh
+git clone https://github.com/ffrangit/raminfo.git
+cd raminfo
+cargo build --release
+```
 
-Debian/Ubuntu:
+The build creates `target/release/raminfo`.
 
-```sudo apt install dmidecode```
+## Option 1: run from the repository
 
-Compilación:
+```sh
+sudo ./target/release/raminfo
+sudo ./target/release/raminfo --json
+```
 
-Clonar el repositorio:
+`sudo` grants access to the SMBIOS table when Linux restricts it. `./target/release/raminfo` is the path to the compiled program inside the repository. Run these commands from the `raminfo` directory.
 
-```git clone https://github.com/ffrangit/raminfo.git```
+## Option 2: install the `raminfo` command
 
-```cd raminfo```
+After building, copy the executable to `/usr/local/bin`:
 
+```sh
+sudo install -m 755 target/release/raminfo /usr/local/bin/raminfo
+```
 
-Compilar:
+`install` copies the file and makes it executable (`755`). You can then run it from any directory:
 
-```cargo build --release```
-
-Ejecución:
-
-El programa necesita permisos de administrador porque accede a información del hardware.
-
-Ejecutar:
-
-```sudo ./target/release/raminfo```
-
-## Instalación opcional:
-
-Para ejecutar el programa desde cualquier ubicación:
-
-sudo cp target/release/raminfo /usr/local/bin/
-
-Luego:
-
+```sh
 sudo raminfo
+sudo raminfo --json
+```
 
-## Notas:
+After changing the code, run `cargo build --release` and the `sudo install ...` command again to update the installed copy. If `sudo` cannot find `raminfo` by name, use `sudo /usr/local/bin/raminfo`.
 
-- El programa debe ejecutarse como root usando sudo.
-- Diseñado para sistemas Linux, no esta probado ni se espera que funcione en otro SO.
+## Options
+
+| Option | Description |
+| --- | --- |
+| `--json` | Outputs JSON for scripts. Capacities and usage are in bytes, speeds in MT/s, widths in bits, and voltages in mV. Missing values are `null`. |
+| `--slot NAME` | Shows slots matching their SMBIOS name, ignoring ASCII letter case. Quote names containing spaces: `--slot "Slot A"`. If the firmware repeats a name, all matching slots are shown. |
+| `--all` | Includes empty slots. Can be combined with `--slot` and `--json`. |
+| `--usage` | Shows total, available, and estimated used RAM, plus total, free, and used swap. It reads only `/proc/meminfo`, so it does not require `sudo`. It can be combined with `--json`, but not with `--slot` or `--all`. |
+| `--help` | Shows help without requiring `sudo`. |
+
+Examples using the installed command:
+
+```sh
+sudo raminfo --slot "Slot A"
+sudo raminfo --all
+raminfo --usage
+raminfo --usage --json
+raminfo --help
+```
+
+Used RAM is estimated as `MemTotal - MemAvailable`; `MemAvailable` is a kernel estimate. The program does not elevate privileges on its own: if access is denied, it asks you to run it again with `sudo`.
+
+## Verification
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+```

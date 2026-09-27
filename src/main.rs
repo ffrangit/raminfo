@@ -1,125 +1,181 @@
-use std::fs;
-use std::process::Command;
+mod cli;
+mod dmi;
+mod meminfo;
+mod output;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::{fs, io, path::Path};
 
-    comprobar_root();
+use cli::{Command, Options};
+use dmi::MemoryDevice;
 
-    fn comprobar_root() {
-        let salida = Command::new("id")
-            .arg("-u")
-            .output()
-            .expect("No se pudo comprobar permisos");
+const MEMINFO: &str = "/proc/meminfo";
 
-        let uid = String::from_utf8_lossy(&salida.stdout);
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
 
-        if uid.trim() != "0" {
-            eprintln!("Error: Ejecuta el programa como root.");
-            std::process::exit(1);
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "los argumentos deben ser texto UTF-8",
+                )
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let options = match Options::parse(args)
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?
+    {
+        Command::Help => {
+            println!("{}", cli::HELP);
+            return Ok(());
         }
-    }
-
-    let datos = fs::read("/sys/bus/i2c/devices/19-0050/eeprom")?;
-
-    println!("=============== RAM INFO ===============");
-
-    println!("Leidos {} bytes.", datos.len());
-
-    tipo_memoria(&datos);
-    fabricante(&datos);
-    mostrar_modelo(&datos)?;
-    capacidad()?;
-    velocidad()?;
-
-    println!("========================================");
-
-    Ok(())
-}
-fn tipo_memoria(datos: &[u8]) {
-    let tipo = datos[2];
-
-    match tipo {
-        0x12 => println!("Tipo de memoria: DDR5"),
-        0x0C => println!("Tipo de memoria: DDR4"),
-        _ => println!("Tipo de memoria desconocido"),
-    }
-}
-fn mostrar_modelo(datos: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    if datos.len() < 540 {
-        println!("No hay suficientes datos para leer el modelo");
-        return Ok(());
-    }
-
-    let modelo = &datos[521..540];
-    let texto = String::from_utf8(modelo.to_vec())?;
-
-    println!("Modelo: {}", texto.trim());
-
-    Ok(())
-}
-
-fn fabricante(datos: &[u8]) {
-    if datos.len() <= 513 {
-        println!("No hay datos suficientes para leer el fabricante");
-        return;
-    }
-
-    let codigo = datos[513];
-
-    let nombre = match codigo {
-        0xCE => "Samsung",
-        0xAD => "SK Hynix",
-        0x2C => "Micron",
-        0x98 => "Kingston",
-        _ => "Fabricante desconocido",
+        Command::Run(options) => options,
     };
-    println!("Fabricante: {} ({:02X})", nombre, codigo);
-}
 
-fn capacidad() -> Result<(), Box<dyn std::error::Error>> {
-    let memoria = fs::read_to_string("/proc/meminfo")?;
-
-    for linea in memoria.lines() {
-        if linea.starts_with("MemTotal") {
-            let partes: Vec<&str> = linea.trim().split_whitespace().collect();
-
-            let kb: u64 = partes[1].parse()?;
-
-            let gb = kb / 1024 / 1024;
-
-            println!("Capacidad : {}GB", gb);
-
-            break;
-        }
-    }
-
-    Ok(())
-}
-fn velocidad() -> Result<(), Box<dyn std::error::Error>> {
-
-    let existe = Command::new("which")
-        .arg("dmidecode")
-        .output()?;
-
-    if !existe.status.success() {
-        println!("Velocidad: dmidecode no esta instalado");
+    if options.usage {
+        let usage = meminfo::memory_usage(&fs::read_to_string(MEMINFO)?)?;
+        let report = if options.json {
+            output::usage_json_report(&usage)
+        } else {
+            output::usage_text_report(&usage)
+        };
+        print!("{report}");
         return Ok(());
     }
 
-    let salida = Command::new("dmidecode")
-        .args(["-t", "17"])
-        .output()?;
+    let table = dmi::read_dmi_table(Path::new(dmi::DMI_TABLE))?;
+    let modules = dmi::memory_devices(&table)?;
+    let selected = select_modules(&modules, &options)
+        .map_err(|message| io::Error::new(io::ErrorKind::NotFound, message))?;
+    let total_bytes = meminfo::system_memory_bytes(&fs::read_to_string(MEMINFO)?)?;
 
-    let texto = String::from_utf8(salida.stdout)?;
-
-    for linea in texto.lines() {
-        if linea.trim().starts_with("Speed:") {
-            println!("{}", linea.trim());
-            break;
-        }
-    }
-
+    let report = if options.json {
+        output::json_report(total_bytes, &selected)
+    } else {
+        output::text_report(total_bytes, &selected)
+    };
+    print!("{report}");
     Ok(())
 }
 
+fn select_modules<'a>(
+    modules: &'a [MemoryDevice],
+    options: &Options,
+) -> Result<Vec<&'a MemoryDevice>, String> {
+    if let Some(slot) = options.slot.as_deref() {
+        let matching: Vec<&MemoryDevice> = modules
+            .iter()
+            .filter(|module| {
+                module
+                    .locator
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(slot))
+            })
+            .collect();
+        if matching.is_empty() {
+            return Err(format!("no existe la ranura '{slot}' en SMBIOS"));
+        }
+        let selected: Vec<&MemoryDevice> = matching
+            .into_iter()
+            .filter(|module| options.all || module.installed)
+            .collect();
+        if selected.is_empty() {
+            return Err(format!(
+                "la ranura '{slot}' está vacía; usa --all para verla"
+            ));
+        }
+        return Ok(selected);
+    }
 
+    let selected: Vec<&MemoryDevice> = modules
+        .iter()
+        .filter(|module| options.all || module.installed)
+        .collect();
+    if selected.is_empty() {
+        return Err(
+            "no se encontraron módulos instalados; usa --all para ver las ranuras vacías"
+                .to_owned(),
+        );
+    }
+    Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(name: &str, installed: bool) -> MemoryDevice {
+        MemoryDevice {
+            slot_index: 1,
+            locator: Some(name.to_owned()),
+            bank_locator: None,
+            installed,
+            memory_type: None,
+            form_factor: None,
+            manufacturer: None,
+            part_number: None,
+            serial_number: None,
+            size_bytes: None,
+            ranks: None,
+            data_width_bits: None,
+            total_width_bits: None,
+            speed_mt_s: None,
+            configured_speed_mt_s: None,
+            min_voltage_mv: None,
+            max_voltage_mv: None,
+            configured_voltage_mv: None,
+        }
+    }
+
+    #[test]
+    fn filters_slots_and_requires_all_for_empty_one() {
+        let modules = [device("DIMM_A1", true), device("DIMM_B1", false)];
+        let options = Options {
+            json: false,
+            slot: None,
+            all: false,
+            usage: false,
+        };
+        assert_eq!(select_modules(&modules, &options).unwrap().len(), 1);
+
+        let options = Options {
+            json: true,
+            slot: Some("dimm_b1".to_owned()),
+            all: false,
+            usage: false,
+        };
+        assert!(
+            select_modules(&modules, &options)
+                .unwrap_err()
+                .contains("--all")
+        );
+
+        let options = Options {
+            all: true,
+            ..options
+        };
+        assert_eq!(
+            select_modules(&modules, &options).unwrap()[0]
+                .locator
+                .as_deref(),
+            Some("DIMM_B1")
+        );
+        assert!(
+            select_modules(
+                &modules,
+                &Options {
+                    slot: Some("noexiste".to_owned()),
+                    ..options
+                }
+            )
+            .is_err()
+        );
+    }
+}
