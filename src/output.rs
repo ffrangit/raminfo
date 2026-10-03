@@ -6,22 +6,37 @@ use crate::meminfo::MemoryUsage;
 pub(crate) fn usage_text_report(usage: &MemoryUsage) -> String {
     let mut output = String::new();
     writeln!(output, "============= USO DE MEMORIA =============").unwrap();
-    writeln!(output, "RAM total: {}", format_gib(usage.total_bytes)).unwrap();
+    writeln!(output, "RAM total: {}", format_bytes(usage.total_bytes)).unwrap();
     writeln!(
         output,
         "RAM disponible (estimada): {}",
-        format_gib(usage.available_bytes)
+        format_bytes(usage.available_bytes)
     )
     .unwrap();
     writeln!(
         output,
         "RAM usada (estimada): {}",
-        format_gib(usage.used_estimated_bytes)
+        format_bytes(usage.used_estimated_bytes)
     )
     .unwrap();
-    writeln!(output, "Swap total: {}", format_gib(usage.swap_total_bytes)).unwrap();
-    writeln!(output, "Swap libre: {}", format_gib(usage.swap_free_bytes)).unwrap();
-    writeln!(output, "Swap usada: {}", format_gib(usage.swap_used_bytes)).unwrap();
+    writeln!(
+        output,
+        "Swap total: {}",
+        format_bytes(usage.swap_total_bytes)
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "Swap libre: {}",
+        format_bytes(usage.swap_free_bytes)
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "Swap usada: {}",
+        format_bytes(usage.swap_used_bytes)
+    )
+    .unwrap();
     writeln!(output, "==========================================").unwrap();
     output
 }
@@ -44,13 +59,13 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
     writeln!(
         output,
         "Memoria total del sistema: {}",
-        format_gib(total_bytes)
+        format_bytes(total_bytes)
     )
     .unwrap();
 
     for module in modules {
         writeln!(output).unwrap();
-        let locator = module.locator.as_deref().unwrap_or("sin ubicación");
+        let locator = display_text(module.locator.as_deref().unwrap_or("sin ubicación"));
         writeln!(output, "Ranura {} ({locator})", module.slot_index).unwrap();
         if !module.installed {
             writeln!(output, "  Sin módulo instalado").unwrap();
@@ -60,37 +75,37 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
         writeln!(
             output,
             "    Banco: {}",
-            module.bank_locator.as_deref().unwrap_or("no informado")
+            display_optional(module.bank_locator.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Tipo: {}",
-            module.memory_type.as_deref().unwrap_or("no informado")
+            display_optional(module.memory_type.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Formato: {}",
-            module.form_factor.as_deref().unwrap_or("no informado")
+            display_optional(module.form_factor.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Fabricante: {}",
-            module.manufacturer.as_deref().unwrap_or("no informado")
+            display_optional(module.manufacturer.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Modelo: {}",
-            module.part_number.as_deref().unwrap_or("no informado")
+            display_optional(module.part_number.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Número de serie: {}",
-            module.serial_number.as_deref().unwrap_or("no informado")
+            display_optional(module.serial_number.as_deref())
         )
         .unwrap();
         writeln!(output, "  Organización:").unwrap();
@@ -99,7 +114,7 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
             "    Capacidad: {}",
             module
                 .size_bytes
-                .map_or_else(|| "no informada".to_owned(), format_gib)
+                .map_or_else(|| "no informada".to_owned(), format_bytes)
         )
         .unwrap();
         writeln!(
@@ -163,104 +178,65 @@ pub(crate) fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
     writeln!(output, "  \"modules\": [").unwrap();
     for (index, module) in modules.iter().enumerate() {
         writeln!(output, "    {{").unwrap();
-        writeln!(output, "      \"slot_index\": {},", module.slot_index).unwrap();
-        writeln!(
-            output,
-            "      \"slot\": {},",
-            json_optional_string(module.locator.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"bank\": {},",
-            json_optional_string(module.bank_locator.as_deref())
-        )
-        .unwrap();
-        writeln!(output, "      \"installed\": {},", module.installed).unwrap();
-        writeln!(
-            output,
-            "      \"type\": {},",
-            json_optional_string(module.memory_type.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"form_factor\": {},",
-            json_optional_string(module.form_factor.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"manufacturer\": {},",
-            json_optional_string(module.manufacturer.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"model\": {},",
-            json_optional_string(module.part_number.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"serial_number\": {},",
-            json_optional_string(module.serial_number.as_deref())
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"capacity_bytes\": {},",
-            json_optional_number(module.size_bytes)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"ranks\": {},",
-            json_optional_number(module.ranks)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"data_width_bits\": {},",
-            json_optional_number(module.data_width_bits)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"total_width_bits\": {},",
-            json_optional_number(module.total_width_bits)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"max_speed_mt_s\": {},",
-            json_optional_number(module.speed_mt_s)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"configured_speed_mt_s\": {},",
-            json_optional_number(module.configured_speed_mt_s)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"min_voltage_mv\": {},",
-            json_optional_number(module.min_voltage_mv)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"max_voltage_mv\": {},",
-            json_optional_number(module.max_voltage_mv)
-        )
-        .unwrap();
-        writeln!(
-            output,
-            "      \"configured_voltage_mv\": {}",
-            json_optional_number(module.configured_voltage_mv)
-        )
-        .unwrap();
+        let fields = [
+            ("slot_index", module.slot_index.to_string()),
+            ("slot", json_optional_string(module.locator.as_deref())),
+            ("bank", json_optional_string(module.bank_locator.as_deref())),
+            ("installed", module.installed.to_string()),
+            ("type", json_optional_string(module.memory_type.as_deref())),
+            (
+                "form_factor",
+                json_optional_string(module.form_factor.as_deref()),
+            ),
+            (
+                "manufacturer",
+                json_optional_string(module.manufacturer.as_deref()),
+            ),
+            ("model", json_optional_string(module.part_number.as_deref())),
+            (
+                "serial_number",
+                json_optional_string(module.serial_number.as_deref()),
+            ),
+            ("capacity_bytes", json_optional_number(module.size_bytes)),
+            ("ranks", json_optional_number(module.ranks)),
+            (
+                "data_width_bits",
+                json_optional_number(module.data_width_bits),
+            ),
+            (
+                "total_width_bits",
+                json_optional_number(module.total_width_bits),
+            ),
+            ("max_speed_mt_s", json_optional_number(module.speed_mt_s)),
+            (
+                "configured_speed_mt_s",
+                json_optional_number(module.configured_speed_mt_s),
+            ),
+            (
+                "min_voltage_mv",
+                json_optional_number(module.min_voltage_mv),
+            ),
+            (
+                "max_voltage_mv",
+                json_optional_number(module.max_voltage_mv),
+            ),
+            (
+                "configured_voltage_mv",
+                json_optional_number(module.configured_voltage_mv),
+            ),
+        ];
+        for (field_index, (name, value)) in fields.iter().enumerate() {
+            writeln!(
+                output,
+                "      \"{name}\": {value}{}",
+                if field_index + 1 == fields.len() {
+                    ""
+                } else {
+                    ","
+                }
+            )
+            .unwrap();
+        }
         writeln!(
             output,
             "    }}{}",
@@ -273,8 +249,35 @@ pub(crate) fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
     output
 }
 
-fn format_gib(bytes: u64) -> String {
-    format!("{:.2} GiB", bytes as f64 / 1024_f64.powi(3))
+fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    if bytes >= GIB {
+        format!("{:.2} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{:.2} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.2} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn display_optional(value: Option<&str>) -> String {
+    value.map_or_else(|| "no informado".to_owned(), display_text)
+}
+
+fn display_text(value: &str) -> String {
+    let mut output = String::new();
+    for character in value.chars() {
+        if character.is_control() {
+            write!(output, "\\u{{{:04x}}}", u32::from(character)).unwrap();
+        } else {
+            output.push(character);
+        }
+    }
+    output
 }
 
 fn format_bits(value: Option<u16>) -> String {
@@ -394,5 +397,18 @@ mod tests {
         };
         assert!(usage_text_report(&usage).contains("RAM usada (estimada)"));
         assert!(usage_json_report(&usage).contains("\"swap_used_bytes\": 0"));
+    }
+
+    #[test]
+    fn uses_readable_units_and_escapes_terminal_controls() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(256 * 1024), "256.00 KiB");
+        assert_eq!(format_bytes(512 * 1024 * 1024), "512.00 MiB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GiB");
+        assert_eq!(
+            display_text("DIMM\u{1b}[2J\nA"),
+            "DIMM\\u{001b}[2J\\u{000a}A"
+        );
+        assert_eq!(display_text("Memória"), "Memória");
     }
 }

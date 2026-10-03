@@ -4,11 +4,12 @@
 
 ## What it shows
 
-- Total memory visible to Linux, in GiB.
-- For each installed module: slot, bank, type, form factor, manufacturer, model, serial number, capacity, ranks, data and total widths, speeds, and voltages reported by the firmware.
+- Total memory visible to Linux, displayed in suitable binary units.
+- For each device in an SMBIOS system-memory array: slot or board position, bank, type, form factor, manufacturer, model, serial number, capacity, ranks, data and total widths, speeds, and voltages reported by the firmware.
 - Empty slots with `--all` and current RAM and swap usage with `--usage`.
 
 Module details depend on what the firmware reports. When a value is missing, `raminfo` indicates that it is unavailable. Memory visible to Linux can be lower than installed capacity. A difference between total width and data width alone does not prove that ECC is enabled.
+The text output escapes control characters in firmware-provided strings. The JSON output preserves those characters using JSON escapes.
 
 ## Requirements
 

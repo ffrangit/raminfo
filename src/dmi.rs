@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{collections::HashSet, fs, io, path::Path};
 
 pub(crate) const DMI_TABLE: &str = "/sys/firmware/dmi/tables/DMI";
 
@@ -49,6 +49,7 @@ pub(crate) fn read_dmi_table(path: &Path) -> io::Result<Vec<u8>> {
 
 pub(crate) fn memory_devices(table: &[u8]) -> io::Result<Vec<MemoryDevice>> {
     let mut offset = 0;
+    let mut system_arrays = HashSet::new();
     let mut devices = Vec::new();
 
     while offset < table.len() {
@@ -65,7 +66,14 @@ pub(crate) fn memory_devices(table: &[u8]) -> io::Result<Vec<MemoryDevice>> {
             .map(|position| formatted_end + position)
             .ok_or_else(invalid_table)?;
 
-        if header[0] == 17 {
+        if header[0] == 16 {
+            if formatted.len() < 0x0f {
+                return Err(invalid_table());
+            }
+            if formatted[5] == 3 {
+                system_arrays.insert(read_u16(formatted, 2).ok_or_else(invalid_table)?);
+            }
+        } else if header[0] == 17 {
             if formatted.len() < 0x15 {
                 return Err(invalid_table());
             }
@@ -78,7 +86,8 @@ pub(crate) fn memory_devices(table: &[u8]) -> io::Result<Vec<MemoryDevice>> {
                         .split(|byte| *byte == 0)
                         .collect()
                 };
-                devices.push(parse_memory_device(formatted, &strings, devices.len() + 1));
+                let array_handle = read_u16(formatted, 4).ok_or_else(invalid_table)?;
+                devices.push((array_handle, parse_memory_device(formatted, &strings, 0)));
             }
         }
 
@@ -88,10 +97,20 @@ pub(crate) fn memory_devices(table: &[u8]) -> io::Result<Vec<MemoryDevice>> {
         }
     }
 
+    let devices: Vec<MemoryDevice> = devices
+        .into_iter()
+        .filter(|(handle, _)| system_arrays.contains(handle))
+        .enumerate()
+        .map(|(index, (_, mut device))| {
+            device.slot_index = index + 1;
+            device
+        })
+        .collect();
+
     if devices.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "la tabla SMBIOS no contiene ranuras de memoria",
+            "la tabla SMBIOS no contiene dispositivos de memoria del sistema",
         ));
     }
     Ok(devices)
@@ -225,7 +244,9 @@ fn module_size_bytes(data: &[u8]) -> Option<u64> {
     let size = read_u16(data, 0x0c)?;
     match size {
         0 | 0xffff => None,
-        0x7fff => Some(u64::from(read_u32(data, 0x1c)?) * 1024 * 1024),
+        0x7fff => read_u32(data, 0x1c)
+            .filter(|size| (0x7fff..0x8000_0000).contains(size))
+            .map(|size| u64::from(size) * 1024 * 1024),
         size if size & 0x8000 != 0 => Some(u64::from(size & 0x7fff) * 1024),
         size => Some(u64::from(size) * 1024 * 1024),
     }
@@ -234,7 +255,9 @@ fn module_size_bytes(data: &[u8]) -> Option<u64> {
 fn memory_speed(data: &[u8], offset: usize, extended_offset: usize) -> Option<u32> {
     match read_u16(data, offset)? {
         0 => None,
-        0xffff => read_u32(data, extended_offset).filter(|speed| *speed != 0),
+        0xffff => {
+            read_u32(data, extended_offset).filter(|speed| (0xffff..0x8000_0000).contains(speed))
+        }
         speed => Some(u32::from(speed)),
     }
 }
@@ -257,9 +280,17 @@ mod tests {
         formatted
     }
 
+    fn memory_array(handle: u16, usage: u8) -> Vec<u8> {
+        let mut data = vec![0; 0x0f];
+        data[2..4].copy_from_slice(&handle.to_le_bytes());
+        data[5] = usage;
+        dmi_record(16, data, &[])
+    }
+
     #[test]
     fn parses_modules_and_empty_socket() {
         let mut first = vec![0; 0x5c];
+        first[4..6].copy_from_slice(&1u16.to_le_bytes());
         first[0x0c..0x0e].copy_from_slice(&0x7fffu16.to_le_bytes());
         first[0x1c..0x20].copy_from_slice(&32768u32.to_le_bytes());
         first[0x10] = 1;
@@ -276,13 +307,15 @@ mod tests {
         first[0x22..0x24].copy_from_slice(&1000u16.to_le_bytes());
         first[0x24..0x26].copy_from_slice(&1100u16.to_le_bytes());
         first[0x26..0x28].copy_from_slice(&1050u16.to_le_bytes());
-        let mut table = dmi_record(
+        let mut table = memory_array(1, 3);
+        table.extend(dmi_record(
             17,
             first,
             &["DIMM_A1", "Micron", "MTC123", "BANK 0", "TEST-SERIAL"],
-        );
+        ));
 
         let mut empty = vec![0; 0x1b];
+        empty[4..6].copy_from_slice(&1u16.to_le_bytes());
         empty[0x10] = 1;
         table.extend(dmi_record(17, empty, &["DIMM_B1"]));
         table.extend(dmi_record(127, vec![0; 4], &[]));
@@ -320,5 +353,53 @@ mod tests {
         assert_eq!(known_width(Some(0xffff)), None);
         assert_eq!(known_voltage(Some(0)), None);
         assert_eq!(form_factor(0x02), None);
+    }
+
+    #[test]
+    fn includes_only_devices_from_system_memory_arrays() {
+        let mut video = vec![0; 0x15];
+        video[4..6].copy_from_slice(&2u16.to_le_bytes());
+        video[0x0c..0x0e].copy_from_slice(&1024u16.to_le_bytes());
+        video[0x10] = 1;
+        let mut system = video.clone();
+        system[4..6].copy_from_slice(&1u16.to_le_bytes());
+
+        // The arrays can appear after their devices in the table.
+        let mut table = dmi_record(17, video, &["VIDEO"]);
+        table.extend(dmi_record(17, system, &["DIMM_A1"]));
+        table.extend(memory_array(2, 4));
+        table.extend(memory_array(1, 3));
+        table.extend(dmi_record(127, vec![0; 4], &[]));
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].slot_index, 1);
+        assert_eq!(devices[0].locator.as_deref(), Some("DIMM_A1"));
+
+        let mut video_only = memory_array(2, 4);
+        let mut video_device = vec![0; 0x15];
+        video_device[4..6].copy_from_slice(&2u16.to_le_bytes());
+        video_only.extend(dmi_record(17, video_device, &[]));
+        assert!(memory_devices(&video_only).is_err());
+        assert!(memory_devices(&dmi_record(16, vec![0; 6], &[])).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_extended_values() {
+        let mut data = vec![0; 0x5c];
+        data[0x0c..0x0e].copy_from_slice(&0x7fffu16.to_le_bytes());
+        data[0x20..0x22].copy_from_slice(&0xffffu16.to_le_bytes());
+        assert_eq!(module_size_bytes(&data), None);
+        assert_eq!(memory_speed(&data, 0x20, 0x58), None);
+
+        data[0x1c..0x20].copy_from_slice(&0x8000_8000u32.to_le_bytes());
+        data[0x58..0x5c].copy_from_slice(&0x8001_0000u32.to_le_bytes());
+        assert_eq!(module_size_bytes(&data), None);
+        assert_eq!(memory_speed(&data, 0x20, 0x58), None);
+
+        data[0x1c..0x20].copy_from_slice(&32768u32.to_le_bytes());
+        data[0x58..0x5c].copy_from_slice(&70000u32.to_le_bytes());
+        assert_eq!(module_size_bytes(&data), Some(32 * 1024 * 1024 * 1024));
+        assert_eq!(memory_speed(&data, 0x20, 0x58), Some(70000));
     }
 }
