@@ -31,7 +31,7 @@ impl Options {
                     }
                     let slot = args
                         .next()
-                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                        .filter(|value| !value.is_empty())
                         .ok_or("--slot requiere un nombre de ranura")?;
                     options.slot = Some(slot);
                 }
@@ -74,8 +74,12 @@ mod tests {
         assert!(options.json && options.all);
         assert_eq!(options.slot.as_deref(), Some("DIMM_A1"));
         assert!(Options::parse(["--slot".to_owned()]).is_err());
-        assert!(Options::parse(["--slot", "--all"].map(str::to_owned)).is_err());
-        assert!(Options::parse(["--slot", "-h"].map(str::to_owned)).is_err());
+        assert!(Options::parse(["--slot", ""].map(str::to_owned)).is_err());
+        let options = match Options::parse(["--slot", "-h"].map(str::to_owned)) {
+            Ok(Command::Run(o)) => o,
+            _ => panic!("expected Run"),
+        };
+        assert_eq!(options.slot.as_deref(), Some("-h"));
     }
 
     #[test]

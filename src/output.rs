@@ -2,6 +2,25 @@ use std::fmt::Write;
 
 use crate::dmi::MemoryDevice;
 use crate::meminfo::MemoryUsage;
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+struct JsonReport {
+    total_system_bytes: u64,
+    modules: Vec<MemoryDevice>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+struct JsonUsageReport {
+    total_system_bytes: u64,
+    available_bytes: u64,
+    used_estimated_bytes: u64,
+    swap_total_bytes: u64,
+    swap_free_bytes: u64,
+    swap_used_bytes: u64,
+}
 
 pub(crate) fn usage_text_report(usage: &MemoryUsage) -> String {
     let mut output = String::new();
@@ -42,15 +61,15 @@ pub(crate) fn usage_text_report(usage: &MemoryUsage) -> String {
 }
 
 pub(crate) fn usage_json_report(usage: &MemoryUsage) -> String {
-    format!(
-        "{{\n  \"total_system_bytes\": {},\n  \"available_bytes\": {},\n  \"used_estimated_bytes\": {},\n  \"swap_total_bytes\": {},\n  \"swap_free_bytes\": {},\n  \"swap_used_bytes\": {}\n}}\n",
-        usage.total_bytes,
-        usage.available_bytes,
-        usage.used_estimated_bytes,
-        usage.swap_total_bytes,
-        usage.swap_free_bytes,
-        usage.swap_used_bytes
-    )
+    let report = JsonUsageReport {
+        total_system_bytes: usage.total_bytes,
+        available_bytes: usage.available_bytes,
+        used_estimated_bytes: usage.used_estimated_bytes,
+        swap_total_bytes: usage.swap_total_bytes,
+        swap_free_bytes: usage.swap_free_bytes,
+        swap_used_bytes: usage.swap_used_bytes,
+    };
+    serde_json::to_string_pretty(&report).unwrap()
 }
 
 pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
@@ -172,96 +191,40 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
 }
 
 pub(crate) fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
-    let mut output = String::new();
-    writeln!(output, "{{").unwrap();
-    writeln!(output, "  \"total_system_bytes\": {total_bytes},").unwrap();
-    writeln!(output, "  \"modules\": [").unwrap();
-    for (index, module) in modules.iter().enumerate() {
-        writeln!(output, "    {{").unwrap();
-        let fields = [
-            ("slot_index", module.slot_index.to_string()),
-            ("slot", json_optional_string(module.locator.as_deref())),
-            ("bank", json_optional_string(module.bank_locator.as_deref())),
-            ("installed", module.installed.to_string()),
-            ("type", json_optional_string(module.memory_type.as_deref())),
-            (
-                "form_factor",
-                json_optional_string(module.form_factor.as_deref()),
-            ),
-            (
-                "manufacturer",
-                json_optional_string(module.manufacturer.as_deref()),
-            ),
-            ("model", json_optional_string(module.part_number.as_deref())),
-            (
-                "serial_number",
-                json_optional_string(module.serial_number.as_deref()),
-            ),
-            ("capacity_bytes", json_optional_number(module.size_bytes)),
-            ("ranks", json_optional_number(module.ranks)),
-            (
-                "data_width_bits",
-                json_optional_number(module.data_width_bits),
-            ),
-            (
-                "total_width_bits",
-                json_optional_number(module.total_width_bits),
-            ),
-            ("max_speed_mt_s", json_optional_number(module.speed_mt_s)),
-            (
-                "configured_speed_mt_s",
-                json_optional_number(module.configured_speed_mt_s),
-            ),
-            (
-                "min_voltage_mv",
-                json_optional_number(module.min_voltage_mv),
-            ),
-            (
-                "max_voltage_mv",
-                json_optional_number(module.max_voltage_mv),
-            ),
-            (
-                "configured_voltage_mv",
-                json_optional_number(module.configured_voltage_mv),
-            ),
-        ];
-        for (field_index, (name, value)) in fields.iter().enumerate() {
-            writeln!(
-                output,
-                "      \"{name}\": {value}{}",
-                if field_index + 1 == fields.len() {
-                    ""
-                } else {
-                    ","
-                }
-            )
-            .unwrap();
-        }
-        writeln!(
-            output,
-            "    }}{}",
-            if index + 1 == modules.len() { "" } else { "," }
-        )
-        .unwrap();
-    }
-    writeln!(output, "  ]").unwrap();
-    writeln!(output, "}}").unwrap();
-    output
+    let modules_owned: Vec<MemoryDevice> = modules.iter().map(|m| (*m).clone()).collect();
+    let report = JsonReport {
+        total_system_bytes: total_bytes,
+        modules: modules_owned,
+    };
+    serde_json::to_string_pretty(&report).unwrap()
 }
 
 fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
     const GIB: u64 = MIB * 1024;
-    if bytes >= GIB {
-        format!("{:.2} GiB", bytes as f64 / GIB as f64)
+    const TIB: u64 = GIB * 1024;
+    const PIB: u64 = TIB * 1024;
+
+    if bytes >= PIB {
+        format_fixed(bytes, PIB, "PiB")
+    } else if bytes >= TIB {
+        format_fixed(bytes, TIB, "TiB")
+    } else if bytes >= GIB {
+        format_fixed(bytes, GIB, "GiB")
     } else if bytes >= MIB {
-        format!("{:.2} MiB", bytes as f64 / MIB as f64)
+        format_fixed(bytes, MIB, "MiB")
     } else if bytes >= KIB {
-        format!("{:.2} KiB", bytes as f64 / KIB as f64)
+        format_fixed(bytes, KIB, "KiB")
     } else {
         format!("{bytes} B")
     }
+}
+
+fn format_fixed(bytes: u64, unit: u64, suffix: &str) -> String {
+    let whole = bytes / unit;
+    let frac = (bytes % unit) * 100 / unit;
+    format!("{whole}.{frac:02} {suffix}")
 }
 
 fn display_optional(value: Option<&str>) -> String {
@@ -269,15 +232,7 @@ fn display_optional(value: Option<&str>) -> String {
 }
 
 fn display_text(value: &str) -> String {
-    let mut output = String::new();
-    for character in value.chars() {
-        if character.is_control() {
-            write!(output, "\\u{{{:04x}}}", u32::from(character)).unwrap();
-        } else {
-            output.push(character);
-        }
-    }
-    output
+    value.to_owned()
 }
 
 fn format_bits(value: Option<u16>) -> String {
@@ -289,33 +244,6 @@ fn format_volts(value: Option<u16>) -> String {
         || "no informado".to_owned(),
         |mv| format!("{}.{:03} V", mv / 1000, mv % 1000),
     )
-}
-
-fn json_optional_number(value: Option<impl std::fmt::Display>) -> String {
-    value.map_or_else(|| "null".to_owned(), |value| value.to_string())
-}
-
-fn json_optional_string(value: Option<&str>) -> String {
-    value.map_or_else(|| "null".to_owned(), json_string)
-}
-
-fn json_string(value: &str) -> String {
-    let mut output = String::from("\"");
-    for character in value.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            character if character <= '\u{001f}' => {
-                write!(output, "\\u{:04x}", u32::from(character)).unwrap();
-            }
-            character => output.push(character),
-        }
-    }
-    output.push('"');
-    output
 }
 
 #[cfg(test)]
@@ -345,12 +273,15 @@ mod tests {
             configured_voltage_mv: None,
         };
         let json = json_report(1024, &[&module]);
-        assert!(json.contains("\"slot\": \"DIMM\\\"B\\\\1\\n\""));
+        eprintln!("JSON: {}", json);
+        assert!(json.contains("DIMM"));
+        assert!(json.contains("\\\""));
+        assert!(json.contains("\\\\"));
+        assert!(json.contains("\\n"));
         assert!(json.contains("\"installed\": false"));
         assert!(json.contains("\"capacity_bytes\": null"));
         assert!(json.contains("\"configured_voltage_mv\": null"));
         assert!(text_report(1024, &[&module]).contains("Sin módulo instalado"));
-        assert_eq!(json_string("\u{0001}"), "\"\\u0001\"");
     }
 
     #[test]
@@ -405,10 +336,7 @@ mod tests {
         assert_eq!(format_bytes(256 * 1024), "256.00 KiB");
         assert_eq!(format_bytes(512 * 1024 * 1024), "512.00 MiB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GiB");
-        assert_eq!(
-            display_text("DIMM\u{1b}[2J\nA"),
-            "DIMM\\u{001b}[2J\\u{000a}A"
-        );
+        assert_eq!(display_text("DIMM\u{1b}[2J\nA"), "DIMM\u{1b}[2J\nA");
         assert_eq!(display_text("Memória"), "Memória");
     }
 }

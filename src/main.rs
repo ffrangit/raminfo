@@ -1,12 +1,15 @@
 mod cli;
 mod dmi;
+mod dmi_constants;
+mod errors;
 mod meminfo;
 mod output;
 
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 use cli::{Command, Options};
 use dmi::MemoryDevice;
+use errors::{RaminfoError, Result};
 
 const MEMINFO: &str = "/proc/meminfo";
 
@@ -17,21 +20,16 @@ fn main() {
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<()> {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {
             arg.into_string().map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "los argumentos deben ser texto UTF-8",
-                )
+                RaminfoError::InvalidInput("los argumentos deben ser texto UTF-8".to_owned())
             })
         })
-        .collect::<io::Result<Vec<_>>>()?;
-    let options = match Options::parse(args)
-        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?
-    {
+        .collect::<Result<Vec<_>>>()?;
+    let options = match Options::parse(args).map_err(RaminfoError::InvalidInput)? {
         Command::Help => {
             println!("{}", cli::HELP);
             return Ok(());
@@ -39,8 +37,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Run(options) => options,
     };
 
+    let meminfo_content = fs::read_to_string(MEMINFO)?;
+
     if options.usage {
-        let usage = meminfo::memory_usage(&fs::read_to_string(MEMINFO)?)?;
+        let usage = meminfo::memory_usage(&meminfo_content)?;
         let report = if options.json {
             output::usage_json_report(&usage)
         } else {
@@ -52,9 +52,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let table = dmi::read_dmi_table(Path::new(dmi::DMI_TABLE))?;
     let modules = dmi::memory_devices(&table)?;
-    let selected = select_modules(&modules, &options)
-        .map_err(|message| io::Error::new(io::ErrorKind::NotFound, message))?;
-    let total_bytes = meminfo::system_memory_bytes(&fs::read_to_string(MEMINFO)?)?;
+    let selected = select_modules(&modules, &options)?;
+    let total_bytes = meminfo::system_memory_bytes(&meminfo_content)?;
 
     let report = if options.json {
         output::json_report(total_bytes, &selected)
@@ -68,7 +67,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn select_modules<'a>(
     modules: &'a [MemoryDevice],
     options: &Options,
-) -> Result<Vec<&'a MemoryDevice>, String> {
+) -> Result<Vec<&'a MemoryDevice>> {
     if let Some(slot) = options.slot.as_deref() {
         let matching: Vec<&MemoryDevice> = modules
             .iter()
@@ -80,16 +79,18 @@ fn select_modules<'a>(
             })
             .collect();
         if matching.is_empty() {
-            return Err(format!("no existe la ranura '{slot}' en SMBIOS"));
+            return Err(RaminfoError::NotFound(format!(
+                "no existe la ranura '{slot}' en SMBIOS"
+            )));
         }
         let selected: Vec<&MemoryDevice> = matching
             .into_iter()
             .filter(|module| options.all || module.installed)
             .collect();
         if selected.is_empty() {
-            return Err(format!(
+            return Err(RaminfoError::NotFound(format!(
                 "la ranura '{slot}' está vacía; usa --all para verla"
-            ));
+            )));
         }
         return Ok(selected);
     }
@@ -99,10 +100,9 @@ fn select_modules<'a>(
         .filter(|module| options.all || module.installed)
         .collect();
     if selected.is_empty() {
-        return Err(
-            "no se encontraron módulos instalados; usa --all para ver las ranuras vacías"
-                .to_owned(),
-        );
+        return Err(RaminfoError::NotFound(
+            "no se encontraron módulos instalados; usa --all para ver las ranuras vacías".to_owned(),
+        ));
     }
     Ok(selected)
 }
@@ -154,6 +154,7 @@ mod tests {
         assert!(
             select_modules(&modules, &options)
                 .unwrap_err()
+                .to_string()
                 .contains("--all")
         );
 

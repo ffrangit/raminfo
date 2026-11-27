@@ -1,5 +1,9 @@
-use std::io;
+use crate::errors::{RaminfoError, Result};
 
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) struct MemoryUsage {
     pub total_bytes: u64,
     pub available_bytes: u64,
@@ -9,21 +13,21 @@ pub(crate) struct MemoryUsage {
     pub swap_used_bytes: u64,
 }
 
-pub(crate) fn system_memory_bytes(meminfo: &str) -> io::Result<u64> {
+pub(crate) fn system_memory_bytes(meminfo: &str) -> Result<u64> {
     field_bytes(meminfo, "MemTotal")
 }
 
-pub(crate) fn memory_usage(meminfo: &str) -> io::Result<MemoryUsage> {
+pub(crate) fn memory_usage(meminfo: &str) -> Result<MemoryUsage> {
     let total_bytes = field_bytes(meminfo, "MemTotal")?;
     let available_bytes = field_bytes(meminfo, "MemAvailable")?;
     let swap_total_bytes = field_bytes(meminfo, "SwapTotal")?;
     let swap_free_bytes = field_bytes(meminfo, "SwapFree")?;
     let used_estimated_bytes = total_bytes.checked_sub(available_bytes).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "MemAvailable supera MemTotal")
+        RaminfoError::InvalidData("MemAvailable supera MemTotal".to_owned())
     })?;
     let swap_used_bytes = swap_total_bytes
         .checked_sub(swap_free_bytes)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "SwapFree supera SwapTotal"))?;
+        .ok_or_else(|| RaminfoError::InvalidData("SwapFree supera SwapTotal".to_owned()))?;
 
     Ok(MemoryUsage {
         total_bytes,
@@ -35,15 +39,12 @@ pub(crate) fn memory_usage(meminfo: &str) -> io::Result<MemoryUsage> {
     })
 }
 
-fn field_bytes(meminfo: &str, key: &str) -> io::Result<u64> {
+fn field_bytes(meminfo: &str, key: &str) -> Result<u64> {
     let line = meminfo
         .lines()
         .find(|line| line.split_once(':').is_some_and(|(name, _)| name == key))
         .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{key} no aparece en /proc/meminfo"),
-            )
+            RaminfoError::InvalidData(format!("{key} no aparece en /proc/meminfo"))
         })?;
     let mut fields = line.split_whitespace();
     let _name = fields.next();
@@ -51,22 +52,15 @@ fn field_bytes(meminfo: &str, key: &str) -> io::Result<u64> {
         .next()
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{key} no contiene una cantidad válida"),
-            )
+            RaminfoError::InvalidData(format!("{key} no contiene una cantidad válida"))
         })?;
     if fields.next() != Some("kB") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{key} no está expresado en kB"),
-        ));
+        return Err(RaminfoError::InvalidData(format!(
+            "{key} no está expresado en kB"
+        )));
     }
     kib.checked_mul(1024).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{key} excede el rango admitido"),
-        )
+        RaminfoError::InvalidData(format!("{key} excede el rango admitido"))
     })
 }
 
