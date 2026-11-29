@@ -4,7 +4,7 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) struct MemoryUsage {
+pub struct MemoryUsage {
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub used_estimated_bytes: u64,
@@ -13,11 +13,11 @@ pub(crate) struct MemoryUsage {
     pub swap_used_bytes: u64,
 }
 
-pub(crate) fn system_memory_bytes(meminfo: &str) -> Result<u64> {
+pub fn system_memory_bytes(meminfo: &str) -> Result<u64> {
     field_bytes(meminfo, "MemTotal")
 }
 
-pub(crate) fn memory_usage(meminfo: &str) -> Result<MemoryUsage> {
+pub fn memory_usage(meminfo: &str) -> Result<MemoryUsage> {
     let total_bytes = field_bytes(meminfo, "MemTotal")?;
     let available_bytes = field_bytes(meminfo, "MemAvailable")?;
     let swap_total_bytes = field_bytes(meminfo, "SwapTotal")?;

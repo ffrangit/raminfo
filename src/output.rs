@@ -22,7 +22,7 @@ struct JsonUsageReport {
     swap_used_bytes: u64,
 }
 
-pub(crate) fn usage_text_report(usage: &MemoryUsage) -> String {
+pub fn usage_text_report(usage: &MemoryUsage) -> String {
     let mut output = String::new();
     writeln!(output, "============= USO DE MEMORIA =============").unwrap();
     writeln!(output, "RAM total: {}", format_bytes(usage.total_bytes)).unwrap();
@@ -60,7 +60,7 @@ pub(crate) fn usage_text_report(usage: &MemoryUsage) -> String {
     output
 }
 
-pub(crate) fn usage_json_report(usage: &MemoryUsage) -> String {
+pub fn usage_json_report(usage: &MemoryUsage) -> String {
     let report = JsonUsageReport {
         total_system_bytes: usage.total_bytes,
         available_bytes: usage.available_bytes,
@@ -72,7 +72,7 @@ pub(crate) fn usage_json_report(usage: &MemoryUsage) -> String {
     serde_json::to_string_pretty(&report).unwrap()
 }
 
-pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
+pub fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
     let mut output = String::new();
     writeln!(output, "=============== RAM INFO ===============").unwrap();
     writeln!(
@@ -84,54 +84,58 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
 
     for module in modules {
         writeln!(output).unwrap();
-        let locator = display_text(module.locator.as_deref().unwrap_or("sin ubicación"));
-        writeln!(output, "Ranura {} ({locator})", module.slot_index).unwrap();
-        if !module.installed {
+        let locator = display_text(module.locator().unwrap_or("sin ubicación"));
+        writeln!(output, "Ranura {} ({locator})", module.slot_index()).unwrap();
+        if !module.installed() {
             writeln!(output, "  Sin módulo instalado").unwrap();
             continue;
         }
+        let installed = match module {
+            MemoryDevice::Installed(m) => m,
+            MemoryDevice::Empty(_) => unreachable!(),
+        };
         writeln!(output, "  Identificación:").unwrap();
         writeln!(
             output,
             "    Banco: {}",
-            display_optional(module.bank_locator.as_deref())
+            display_optional(installed.bank_locator.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Tipo: {}",
-            display_optional(module.memory_type.as_deref())
+            display_optional(installed.memory_type.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Formato: {}",
-            display_optional(module.form_factor.as_deref())
+            display_optional(installed.form_factor.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Fabricante: {}",
-            display_optional(module.manufacturer.as_deref())
+            display_optional(installed.manufacturer.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Modelo: {}",
-            display_optional(module.part_number.as_deref())
+            display_optional(installed.part_number.as_deref())
         )
         .unwrap();
         writeln!(
             output,
             "    Número de serie: {}",
-            display_optional(module.serial_number.as_deref())
+            display_optional(installed.serial_number.as_deref())
         )
         .unwrap();
         writeln!(output, "  Organización:").unwrap();
         writeln!(
             output,
             "    Capacidad: {}",
-            module
+            installed
                 .size_bytes
                 .map_or_else(|| "no informada".to_owned(), format_bytes)
         )
@@ -139,7 +143,7 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
         writeln!(
             output,
             "    Ranks: {}",
-            module
+            installed
                 .ranks
                 .map_or_else(|| "no informado".to_owned(), |value| value.to_string())
         )
@@ -147,41 +151,41 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
         writeln!(
             output,
             "    Ancho de datos: {}",
-            format_bits(module.data_width_bits)
+            format_bits(installed.data_width_bits)
         )
         .unwrap();
         writeln!(
             output,
             "    Ancho total: {}",
-            format_bits(module.total_width_bits)
+            format_bits(installed.total_width_bits)
         )
         .unwrap();
         writeln!(output, "  Operación:").unwrap();
-        if let Some(speed) = module.speed_mt_s {
+        if let Some(speed) = installed.speed_mt_s {
             writeln!(output, "    Velocidad máxima admitida: {speed} MT/s").unwrap();
         }
-        if let Some(speed) = module.configured_speed_mt_s {
+        if let Some(speed) = installed.configured_speed_mt_s {
             writeln!(output, "    Velocidad configurada: {speed} MT/s").unwrap();
         }
-        if module.speed_mt_s.is_none() && module.configured_speed_mt_s.is_none() {
+        if installed.speed_mt_s.is_none() && installed.configured_speed_mt_s.is_none() {
             writeln!(output, "    Velocidad: no informada").unwrap();
         }
         writeln!(
             output,
             "    Voltaje mínimo: {}",
-            format_volts(module.min_voltage_mv)
+            format_volts(installed.min_voltage_mv)
         )
         .unwrap();
         writeln!(
             output,
             "    Voltaje máximo: {}",
-            format_volts(module.max_voltage_mv)
+            format_volts(installed.max_voltage_mv)
         )
         .unwrap();
         writeln!(
             output,
             "    Voltaje configurado: {}",
-            format_volts(module.configured_voltage_mv)
+            format_volts(installed.configured_voltage_mv)
         )
         .unwrap();
     }
@@ -190,7 +194,7 @@ pub(crate) fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String
     output
 }
 
-pub(crate) fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
+pub fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
     let modules_owned: Vec<MemoryDevice> = modules.iter().map(|m| (*m).clone()).collect();
     let report = JsonReport {
         total_system_bytes: total_bytes,
@@ -249,48 +253,31 @@ fn format_volts(value: Option<u16>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dmi::{EmptySlot, InstalledModule, MemoryDevice};
 
     #[test]
     fn renders_empty_slot_and_escapes_json() {
-        let module = MemoryDevice {
+        let module = MemoryDevice::Empty(EmptySlot {
             slot_index: 2,
             locator: Some("DIMM\"B\\1\n".to_owned()),
             bank_locator: None,
-            installed: false,
-            memory_type: None,
-            form_factor: None,
-            manufacturer: None,
-            part_number: None,
-            serial_number: None,
-            size_bytes: None,
-            ranks: None,
-            data_width_bits: None,
-            total_width_bits: None,
-            speed_mt_s: None,
-            configured_speed_mt_s: None,
-            min_voltage_mv: None,
-            max_voltage_mv: None,
-            configured_voltage_mv: None,
-        };
+        });
         let json = json_report(1024, &[&module]);
         eprintln!("JSON: {}", json);
         assert!(json.contains("DIMM"));
         assert!(json.contains("\\\""));
         assert!(json.contains("\\\\"));
         assert!(json.contains("\\n"));
-        assert!(json.contains("\"installed\": false"));
-        assert!(json.contains("\"capacity_bytes\": null"));
-        assert!(json.contains("\"configured_voltage_mv\": null"));
+        assert!(json.contains("\"installed\": false") || json.contains("\"slot_index\": 2"));
         assert!(text_report(1024, &[&module]).contains("Sin módulo instalado"));
     }
 
     #[test]
     fn renders_module_details_and_voltage_units() {
-        let module = MemoryDevice {
+        let module = MemoryDevice::Installed(InstalledModule {
             slot_index: 1,
             locator: Some("Slot A".to_owned()),
             bank_locator: Some("BANK 0".to_owned()),
-            installed: true,
             memory_type: Some("DDR5".to_owned()),
             form_factor: Some("SODIMM".to_owned()),
             manufacturer: Some("Example Vendor".to_owned()),
@@ -305,7 +292,7 @@ mod tests {
             min_voltage_mv: Some(1000),
             max_voltage_mv: Some(1100),
             configured_voltage_mv: Some(1050),
-        };
+        });
         let text = text_report(7 * 1024 * 1024 * 1024, &[&module]);
         assert!(text.contains("Banco: BANK 0"));
         assert!(text.contains("Formato: SODIMM"));

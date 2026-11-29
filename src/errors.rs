@@ -1,7 +1,7 @@
 use std::{fmt, io};
 
 #[derive(Debug)]
-pub(crate) enum RaminfoError {
+pub enum RaminfoError {
     Io(io::Error),
     InvalidInput(String),
     NotFound(String),
@@ -42,4 +42,4 @@ impl From<io::Error> for RaminfoError {
     }
 }
 
-pub(crate) type Result<T> = std::result::Result<T, RaminfoError>;
+pub type Result<T> = std::result::Result<T, RaminfoError>;

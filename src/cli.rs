@@ -1,11 +1,11 @@
-pub(crate) struct Options {
+pub struct Options {
     pub json: bool,
     pub slot: Option<String>,
     pub all: bool,
     pub usage: bool,
 }
 
-pub(crate) enum Command {
+pub enum Command {
     Help,
     Run(Options),
 }
@@ -50,7 +50,7 @@ impl Options {
     }
 }
 
-pub(crate) const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]\n\
+pub const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]\n\
      raminfo --usage [--json]\n\
 \n\
 Opciones:\n\

@@ -1,23 +1,23 @@
 # raminfo
 
-`raminfo` is a command-line tool for inspecting RAM on Linux. It reads memory module details from the SMBIOS table exposed by the kernel and current memory usage from `/proc/meminfo`. It does not require `dmidecode` or run other programs to collect this information.
+`raminfo` es una herramienta de línea de comandos para inspeccionar la RAM en Linux. Lee los detalles de los módulos de memoria desde la tabla SMBIOS expuesta por el kernel y el uso actual de memoria desde `/proc/meminfo`. No requiere `dmidecode` ni ejecuta otros programas para obtener esta información.
 
-## What it shows
+## Qué muestra
 
-- Total memory visible to Linux, displayed in suitable binary units.
-- For each device in an SMBIOS system-memory array: slot or board position, bank, type, form factor, manufacturer, model, serial number, capacity, ranks, data and total widths, speeds, and voltages reported by the firmware.
-- Empty slots with `--all` and current RAM and swap usage with `--usage`.
+- Memoria total visible para Linux, mostrada en unidades binarias adecuadas (KiB, MiB, GiB, TiB, PiB).
+- Para cada dispositivo en un array de memoria del sistema SMBIOS: posición de ranura o placa, banco, tipo (DDR/DDR2/DDR3/DDR4/DDR5/LPDDR4/LPDDR5/LPDDR5X), factor de forma (DIMM, SODIMM, CAMM, CUDIMM, CSODIMM, LPCAMM, etc.), fabricante, modelo, número de serie, capacidad, ranks, anchos de datos y total, velocidades y voltajes reportados por el firmware.
+- Ranuras vacías con `--all` y uso actual de RAM y swap con `--usage`.
 
-Module details depend on what the firmware reports. When a value is missing, `raminfo` indicates that it is unavailable. Memory visible to Linux can be lower than installed capacity. A difference between total width and data width alone does not prove that ECC is enabled.
-The text output escapes control characters in firmware-provided strings. The JSON output preserves those characters using JSON escapes.
+Los detalles de los módulos dependen de lo que reporte el firmware. Cuando un valor falta, `raminfo` indica que no está disponible. La memoria visible para Linux puede ser menor que la capacidad instalada. Una diferencia entre ancho total y ancho de datos por sí sola no prueba que ECC esté habilitado.
+La salida de texto escapa caracteres de control en strings del firmware. La salida JSON preserva esos caracteres usando escapes JSON estándar.
 
-## Requirements
+## Requisitos
 
-- Linux with `/sys/firmware/dmi/tables/DMI` available.
-- Rust with support for the 2024 edition and Cargo to build the program.
-- Permission to read the SMBIOS table. Many systems require `sudo`; `--usage` and `--help` do not read that table.
+- Linux con `/sys/firmware/dmi/tables/DMI` disponible.
+- Rust con soporte para la edición 2024 y Cargo para compilar.
+- Permisos para leer la tabla SMBIOS. Muchos sistemas requieren `sudo`; `--usage` y `--help` no leen esa tabla.
 
-## Clone and build
+## Clonar y compilar
 
 ```sh
 git clone https://github.com/ffrangit/raminfo.git
@@ -25,59 +25,89 @@ cd raminfo
 cargo build --release
 ```
 
-The build creates `target/release/raminfo`.
+La compilación crea `target/release/raminfo`.
 
-## Option 1: run from the repository
+## Opción 1: ejecutar desde el repositorio
 
 ```sh
 sudo ./target/release/raminfo
 sudo ./target/release/raminfo --json
 ```
 
-`sudo` grants access to the SMBIOS table when Linux restricts it. `./target/release/raminfo` is the path to the compiled program inside the repository. Run these commands from the `raminfo` directory.
+`sudo` otorga acceso a la tabla SMBIOS cuando Linux lo restringe. `./target/release/raminfo` es la ruta al programa compilado dentro del repositorio. Ejecuta estos comandos desde el directorio `raminfo`.
 
-## Option 2: install the `raminfo` command
+## Opción 2: instalar el comando `raminfo`
 
-After building, copy the executable to `/usr/local/bin`:
+Tras compilar, copia el ejecutable a `/usr/local/bin`:
 
 ```sh
 sudo install -m 755 target/release/raminfo /usr/local/bin/raminfo
 ```
 
-`install` copies the file and makes it executable (`755`). You can then run it from any directory:
+`install` copia el archivo y lo hace ejecutable (`755`). Luego puedes ejecutarlo desde cualquier directorio:
 
 ```sh
 sudo raminfo
 sudo raminfo --json
+raminfo --usage
+raminfo --usage --json
 ```
 
-After changing the code, run `cargo build --release` and the `sudo install ...` command again to update the installed copy. If `sudo` cannot find `raminfo` by name, use `sudo /usr/local/bin/raminfo`.
+Tras modificar el código, ejecuta `cargo build --release` y el comando `sudo install ...` de nuevo para actualizar la copia instalada. Si `sudo` no encuentra `raminfo` por nombre, usa `sudo /usr/local/bin/raminfo`.
 
-## Options
+## Opciones
 
-| Option | Description |
+| Opción | Descripción |
 | --- | --- |
-| `--json` | Outputs JSON for scripts. Capacities and usage are in bytes, speeds in MT/s, widths in bits, and voltages in mV. Missing values are `null`. |
-| `--slot NAME` | Shows slots matching their SMBIOS name, ignoring ASCII letter case. Quote names containing spaces: `--slot "Slot A"`. If the firmware repeats a name, all matching slots are shown. |
-| `--all` | Includes empty slots. Can be combined with `--slot` and `--json`. |
-| `--usage` | Shows total, available, and estimated used RAM, plus total, free, and used swap. It reads only `/proc/meminfo`, so it does not require `sudo`. It can be combined with `--json`, but not with `--slot` or `--all`. |
-| `--help` | Shows help without requiring `sudo`. |
+| `--json` | Muestra la salida como JSON. Capacidades y uso en bytes, velocidades en MT/s, anchos en bits, voltajes en mV. Valores ausentes son `null`. |
+| `--slot NOMBRE` | Muestra ranuras que coinciden con su nombre SMBIOS, ignorando mayúsculas ASCII. Nombres con espacios entre comillas: `--slot "Slot A"`. Si el firmware repite un nombre, se muestran todas las coincidencias. |
+| `--all` | Incluye ranuras vacías. Combinable con `--slot` y `--json`. |
+| `--usage` | Muestra RAM total, disponible, usada (estimada), y swap total, libre, usado. Solo lee `/proc/meminfo`, no requiere `sudo`. Combinable con `--json`, **no** con `--slot` ni `--all`. |
+| `-h, --help` | Muestra esta ayuda sin requerir `sudo`. |
 
-Examples using the installed command:
+Ejemplos con el comando instalado:
 
 ```sh
 sudo raminfo --slot "Slot A"
 sudo raminfo --all
+sudo raminfo --all --json
 raminfo --usage
 raminfo --usage --json
 raminfo --help
 ```
 
-Used RAM is estimated as `MemTotal - MemAvailable`; `MemAvailable` is a kernel estimate. The program does not elevate privileges on its own: if access is denied, it asks you to run it again with `sudo`.
+La RAM usada se estima como `MemTotal - MemAvailable`; `MemAvailable` es una estimación del kernel. El programa no eleva privilegios por sí mismo: si el acceso es denegado, pide ejecutarlo de nuevo con `sudo`.
 
-## Verification
+## Verificación
 
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
+
+## Estructura del proyecto
+
+```
+src/
+├── main.rs           # Punto de entrada, wiring de args → casos de uso → salida
+├── lib.rs            # Re-export público de la librería
+├── cli.rs            # Parseo de argumentos (--json, --slot, --all, --usage, --help)
+├── dmi.rs            # Parser SMBIOS: recorre tabla binaria, extrae type 16/17
+├── dmi_constants.rs  # Constantes SMBIOS centralizadas (offsets, códigos, lookups)
+├── meminfo.rs        # Parser /proc/meminfo → MemoryUsage
+├── output.rs         # Formateo texto/JSON con serde_json
+└── errors.rs         # Tipos de error propios (RaminfoError, Result<T>)
+
+tests/
+├── integration.rs    # Tests de integración con fixtures SMBIOS reales
+└── fixtures/         # Tablas DMI binarias y meminfo de prueba
+```
+
+## Tipos de datos (JSON)
+
+La salida JSON usa estructuras tipadas:
+
+- **Módulo instalado**: todos los campos (slot_index, slot, bank, type, form_factor, manufacturer, model, serial_number, capacity_bytes, ranks, data_width_bits, total_width_bits, max_speed_mt_s, configured_speed_mt_s, min_voltage_mv, max_voltage_mv, configured_voltage_mv)
+- **Ranura vacía**: solo slot_index, slot, bank
+
+Esto evita `null` innecesarios y hace la salida JSON más limpia y predecible.

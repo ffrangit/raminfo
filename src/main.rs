@@ -1,10 +1,4 @@
-mod cli;
-mod dmi;
-mod dmi_constants;
-mod errors;
-mod meminfo;
-mod output;
-
+use raminfo::{cli, dmi, errors, meminfo, output};
 use std::{fs, path::Path};
 
 use cli::{Command, Options};
@@ -73,8 +67,7 @@ fn select_modules<'a>(
             .iter()
             .filter(|module| {
                 module
-                    .locator
-                    .as_deref()
+                    .locator()
                     .is_some_and(|name| name.eq_ignore_ascii_case(slot))
             })
             .collect();
@@ -85,7 +78,7 @@ fn select_modules<'a>(
         }
         let selected: Vec<&MemoryDevice> = matching
             .into_iter()
-            .filter(|module| options.all || module.installed)
+            .filter(|module| options.all || module.installed())
             .collect();
         if selected.is_empty() {
             return Err(RaminfoError::NotFound(format!(
@@ -97,7 +90,7 @@ fn select_modules<'a>(
 
     let selected: Vec<&MemoryDevice> = modules
         .iter()
-        .filter(|module| options.all || module.installed)
+        .filter(|module| options.all || module.installed())
         .collect();
     if selected.is_empty() {
         return Err(RaminfoError::NotFound(
@@ -110,13 +103,13 @@ fn select_modules<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dmi::InstalledModule;
 
-    fn device(name: &str, installed: bool) -> MemoryDevice {
-        MemoryDevice {
+    fn installed_device(name: &str) -> MemoryDevice {
+        MemoryDevice::Installed(InstalledModule {
             slot_index: 1,
             locator: Some(name.to_owned()),
             bank_locator: None,
-            installed,
             memory_type: None,
             form_factor: None,
             manufacturer: None,
@@ -131,12 +124,20 @@ mod tests {
             min_voltage_mv: None,
             max_voltage_mv: None,
             configured_voltage_mv: None,
-        }
+        })
+    }
+
+    fn empty_device(name: &str) -> MemoryDevice {
+        MemoryDevice::Empty(crate::dmi::EmptySlot {
+            slot_index: 1,
+            locator: Some(name.to_owned()),
+            bank_locator: None,
+        })
     }
 
     #[test]
     fn filters_slots_and_requires_all_for_empty_one() {
-        let modules = [device("DIMM_A1", true), device("DIMM_B1", false)];
+        let modules = [installed_device("DIMM_A1"), empty_device("DIMM_B1")];
         let options = Options {
             json: false,
             slot: None,
@@ -164,8 +165,7 @@ mod tests {
         };
         assert_eq!(
             select_modules(&modules, &options).unwrap()[0]
-                .locator
-                .as_deref(),
+                .locator(),
             Some("DIMM_B1")
         );
         assert!(

@@ -5,17 +5,22 @@ use serde::Serialize;
 use crate::dmi_constants::*;
 use crate::errors::{RaminfoError, Result};
 
-pub(crate) const DMI_TABLE: &str = "/sys/firmware/dmi/tables/DMI";
+pub const DMI_TABLE: &str = "/sys/firmware/dmi/tables/DMI";
 
-#[derive(Debug, PartialEq, Serialize, Clone)]
+#[derive(Debug, PartialEq, Clone)]
+pub enum MemoryDevice {
+    Installed(InstalledModule),
+    Empty(EmptySlot),
+}
+
+#[derive(Debug, PartialEq, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) struct MemoryDevice {
+pub struct InstalledModule {
     pub slot_index: usize,
     #[serde(rename = "slot")]
     pub locator: Option<String>,
     #[serde(rename = "bank")]
     pub bank_locator: Option<String>,
-    pub installed: bool,
     #[serde(rename = "type")]
     pub memory_type: Option<String>,
     pub form_factor: Option<String>,
@@ -36,7 +41,57 @@ pub(crate) struct MemoryDevice {
     pub configured_voltage_mv: Option<u16>,
 }
 
-pub(crate) fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
+#[derive(Debug, PartialEq, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EmptySlot {
+    pub slot_index: usize,
+    #[serde(rename = "slot")]
+    pub locator: Option<String>,
+    #[serde(rename = "bank")]
+    pub bank_locator: Option<String>,
+}
+
+impl MemoryDevice {
+    pub fn slot_index(&self) -> usize {
+        match self {
+            MemoryDevice::Installed(m) => m.slot_index,
+            MemoryDevice::Empty(m) => m.slot_index,
+        }
+    }
+
+    pub fn locator(&self) -> Option<&str> {
+        match self {
+            MemoryDevice::Installed(m) => m.locator.as_deref(),
+            MemoryDevice::Empty(m) => m.locator.as_deref(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn bank_locator(&self) -> Option<&str> {
+        match self {
+            MemoryDevice::Installed(m) => m.bank_locator.as_deref(),
+            MemoryDevice::Empty(m) => m.bank_locator.as_deref(),
+        }
+    }
+
+    pub fn installed(&self) -> bool {
+        matches!(self, MemoryDevice::Installed(_))
+    }
+}
+
+impl Serialize for MemoryDevice {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            MemoryDevice::Installed(m) => m.serialize(serializer),
+            MemoryDevice::Empty(m) => m.serialize(serializer),
+        }
+    }
+}
+
+pub fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|error| match error.kind() {
         io::ErrorKind::PermissionDenied => RaminfoError::PermissionDenied(format!(
             "no se puede leer {}: faltan permisos. Vuelve a ejecutar este programa con sudo",
@@ -50,7 +105,7 @@ pub(crate) fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
     })
 }
 
-pub(crate) fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
+pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
     let mut offset = 0;
     let mut system_arrays = HashSet::new();
     let mut devices = Vec::new();
@@ -110,7 +165,7 @@ pub(crate) fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
         .filter(|(handle, _)| system_arrays.contains(handle))
         .enumerate()
         .map(|(index, (_, mut device))| {
-            device.slot_index = index + 1;
+            device.set_slot_index(index + 1);
             device
         })
         .collect();
@@ -131,38 +186,23 @@ fn parse_memory_device(data: &[u8], strings: &[&[u8]], slot_index: usize) -> Mem
     let installed = read_u16(data, OFFSET_MEMORY_DEVICE_SIZE) != Some(0);
     let locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_LOCATOR).copied(), strings);
     let bank_locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_BANK_LOCATOR).copied(), strings);
+
     if !installed {
-        return MemoryDevice {
+        return MemoryDevice::Empty(EmptySlot {
             slot_index,
             locator,
             bank_locator,
-            installed,
-            memory_type: None,
-            form_factor: None,
-            manufacturer: None,
-            part_number: None,
-            serial_number: None,
-            size_bytes: None,
-            ranks: None,
-            data_width_bits: None,
-            total_width_bits: None,
-            speed_mt_s: None,
-            configured_speed_mt_s: None,
-            min_voltage_mv: None,
-            max_voltage_mv: None,
-            configured_voltage_mv: None,
-        };
+        });
     }
 
     let memory_type = data
         .get(OFFSET_MEMORY_DEVICE_TYPE)
         .and_then(|&code| memory_type_name(code).map(str::to_owned));
 
-    MemoryDevice {
+    MemoryDevice::Installed(InstalledModule {
         slot_index,
         locator,
         bank_locator,
-        installed,
         memory_type,
         form_factor: data
             .get(OFFSET_MEMORY_DEVICE_FORM_FACTOR)
@@ -199,6 +239,15 @@ fn parse_memory_device(data: &[u8], strings: &[&[u8]], slot_index: usize) -> Mem
         min_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_MIN_VOLTAGE)),
         max_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_MAX_VOLTAGE)),
         configured_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE)),
+    })
+}
+
+impl MemoryDevice {
+    fn set_slot_index(&mut self, index: usize) {
+        match self {
+            MemoryDevice::Installed(m) => m.slot_index = index,
+            MemoryDevice::Empty(m) => m.slot_index = index,
+        }
     }
 }
 
@@ -217,7 +266,7 @@ fn dmi_string(index: Option<u8>, strings: &[&[u8]]) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn read_structure_length(header: &[u8]) -> Result<usize> {
+pub fn read_structure_length(header: &[u8]) -> Result<usize> {
     let length = usize::from(header[1]);
     if length != 0xff {
         return Ok(length);
@@ -327,24 +376,32 @@ mod tests {
 
         let devices = memory_devices(&table).unwrap();
         assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0].memory_type.as_deref(), Some("DDR5"));
-        assert_eq!(devices[0].manufacturer.as_deref(), Some("Micron"));
-        assert_eq!(devices[0].size_bytes, Some(32 * 1024 * 1024 * 1024));
-        assert_eq!(devices[0].configured_speed_mt_s, Some(5200));
-        assert_eq!(devices[0].bank_locator.as_deref(), Some("BANK 0"));
-        assert_eq!(devices[0].form_factor.as_deref(), Some("SODIMM"));
-        assert_eq!(devices[0].serial_number.as_deref(), Some("TEST-SERIAL"));
-        assert_eq!(devices[0].ranks, Some(2));
-        assert_eq!(devices[0].data_width_bits, Some(64));
-        assert_eq!(devices[0].total_width_bits, Some(72));
-        assert_eq!(devices[0].min_voltage_mv, Some(1000));
-        assert_eq!(devices[0].max_voltage_mv, Some(1100));
-        assert_eq!(devices[0].configured_voltage_mv, Some(1050));
-        assert_eq!(devices[1].locator.as_deref(), Some("DIMM_B1"));
-        assert!(!devices[1].installed);
-        assert_eq!(devices[1].slot_index, 2);
-        assert_eq!(devices[1].bank_locator, None);
-        assert_eq!(devices[1].form_factor, None);
+
+        let installed = match &devices[0] {
+            MemoryDevice::Installed(m) => m,
+            MemoryDevice::Empty(_) => panic!("expected installed"),
+        };
+        assert_eq!(installed.memory_type.as_deref(), Some("DDR5"));
+        assert_eq!(installed.manufacturer.as_deref(), Some("Micron"));
+        assert_eq!(installed.size_bytes, Some(32 * 1024 * 1024 * 1024));
+        assert_eq!(installed.configured_speed_mt_s, Some(5200));
+        assert_eq!(installed.bank_locator.as_deref(), Some("BANK 0"));
+        assert_eq!(installed.form_factor.as_deref(), Some("SODIMM"));
+        assert_eq!(installed.serial_number.as_deref(), Some("TEST-SERIAL"));
+        assert_eq!(installed.ranks, Some(2));
+        assert_eq!(installed.data_width_bits, Some(64));
+        assert_eq!(installed.total_width_bits, Some(72));
+        assert_eq!(installed.min_voltage_mv, Some(1000));
+        assert_eq!(installed.max_voltage_mv, Some(1100));
+        assert_eq!(installed.configured_voltage_mv, Some(1050));
+
+        let empty_slot = match &devices[1] {
+            MemoryDevice::Empty(m) => m,
+            MemoryDevice::Installed(_) => panic!("expected empty"),
+        };
+        assert_eq!(empty_slot.locator.as_deref(), Some("DIMM_B1"));
+        assert_eq!(empty_slot.slot_index, 2);
+        assert_eq!(empty_slot.bank_locator, None);
     }
 
     #[test]
@@ -390,8 +447,8 @@ mod tests {
 
         let devices = memory_devices(&table).unwrap();
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].slot_index, 1);
-        assert_eq!(devices[0].locator.as_deref(), Some("DIMM_A1"));
+        assert_eq!(devices[0].slot_index(), 1);
+        assert_eq!(devices[0].locator(), Some("DIMM_A1"));
 
         let mut video_only = memory_array(2, 4);
         let mut video_device = vec![0; MIN_MEMORY_DEVICE_LENGTH];
@@ -433,5 +490,36 @@ mod tests {
             memory_speed(&data, OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED, OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED),
             Some(70000)
         );
+    }
+
+    #[test]
+    fn fuzz_empty_input() {
+        let _ = memory_devices(&[]);
+    }
+
+    #[test]
+    fn fuzz_minimal_valid() {
+        let data = vec![127, 4, 0, 0];
+        let _ = memory_devices(&data);
+    }
+
+    #[test]
+    fn fuzz_truncated() {
+        let data = vec![17, 0x1b, 0, 0];
+        let _ = memory_devices(&data);
+    }
+
+    #[test]
+    fn fuzz_random_bytes() {
+        let mut rng = fastrand::Rng::new();
+        for _ in 0..1000 {
+            let len = rng.usize(0..200);
+            let mut data = vec![0u8; len];
+            rng.fill(&mut data[..]);
+            let _ = memory_devices(&data);
+            if len >= 4 {
+                let _ = read_structure_length(&data[..4]);
+            }
+        }
     }
 }

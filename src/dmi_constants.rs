@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SmbiosType(pub u8);
+pub struct SmbiosType(pub u8);
 
 impl SmbiosType {
     pub const MEMORY_ARRAY: Self = Self(16);
@@ -10,7 +10,7 @@ impl SmbiosType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MemoryArrayUse(pub u8);
+pub struct MemoryArrayUse(pub u8);
 
 impl MemoryArrayUse {
     pub const SYSTEM_MEMORY: Self = Self(3);
@@ -18,7 +18,7 @@ impl MemoryArrayUse {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(crate) struct MemoryDeviceType(pub u8);
+pub struct MemoryDeviceType(pub u8);
 
 impl MemoryDeviceType {
     #[allow(dead_code)]
@@ -43,7 +43,7 @@ impl MemoryDeviceType {
     pub const OTHER: Self = Self(0x02);
 }
 
-pub(crate) fn memory_type_name(code: u8) -> Option<&'static str> {
+pub fn memory_type_name(code: u8) -> Option<&'static str> {
     static MAP: once_cell::sync::Lazy<HashMap<u8, &'static str>> = once_cell::sync::Lazy::new(|| {
         let mut m = HashMap::new();
         m.insert(0x12, "DDR");
@@ -61,7 +61,7 @@ pub(crate) fn memory_type_name(code: u8) -> Option<&'static str> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(crate) struct FormFactor(pub u8);
+pub struct FormFactor(pub u8);
 
 impl FormFactor {
     #[allow(dead_code)]
@@ -108,7 +108,7 @@ impl FormFactor {
     pub const NONE: Self = Self(0x02);
 }
 
-pub(crate) fn form_factor_name(code: u8) -> Option<&'static str> {
+pub fn form_factor_name(code: u8) -> Option<&'static str> {
     static MAP: once_cell::sync::Lazy<HashMap<u8, &'static str>> = once_cell::sync::Lazy::new(|| {
         let mut m = HashMap::new();
         m.insert(0x01, "Otro");
@@ -135,33 +135,33 @@ pub(crate) fn form_factor_name(code: u8) -> Option<&'static str> {
     MAP.get(&code).copied()
 }
 
-pub(crate) const UNKNOWN_WIDTH: u16 = 0xffff;
-pub(crate) const UNKNOWN_VOLTAGE: u16 = 0;
-pub(crate) const EXTENDED_SIZE_MARKER: u16 = 0x7fff;
-pub(crate) const SIZE_UNIT_KIB: u16 = 0x8000;
+pub const UNKNOWN_WIDTH: u16 = 0xffff;
+pub const UNKNOWN_VOLTAGE: u16 = 0;
+pub const EXTENDED_SIZE_MARKER: u16 = 0x7fff;
+pub const SIZE_UNIT_KIB: u16 = 0x8000;
 
-pub(crate) const OFFSET_MEMORY_ARRAY_USE: usize = 5;
-pub(crate) const OFFSET_MEMORY_DEVICE_ARRAY_HANDLE: usize = 4;
-pub(crate) const OFFSET_MEMORY_DEVICE_FORM_FACTOR: usize = 0x0e;
-pub(crate) const OFFSET_MEMORY_DEVICE_TYPE: usize = 0x12;
-pub(crate) const OFFSET_MEMORY_DEVICE_LOCATOR: usize = 0x10;
-pub(crate) const OFFSET_MEMORY_DEVICE_BANK_LOCATOR: usize = 0x11;
-pub(crate) const OFFSET_MEMORY_DEVICE_MANUFACTURER: usize = 0x17;
-pub(crate) const OFFSET_MEMORY_DEVICE_SERIAL: usize = 0x18;
-pub(crate) const OFFSET_MEMORY_DEVICE_PART_NUMBER: usize = 0x1a;
-pub(crate) const OFFSET_MEMORY_DEVICE_RANKS: usize = 0x1b;
-pub(crate) const OFFSET_MEMORY_DEVICE_TOTAL_WIDTH: usize = 0x08;
-pub(crate) const OFFSET_MEMORY_DEVICE_DATA_WIDTH: usize = 0x0a;
-pub(crate) const OFFSET_MEMORY_DEVICE_SIZE: usize = 0x0c;
-pub(crate) const OFFSET_MEMORY_DEVICE_EXTENDED_SIZE: usize = 0x1c;
-pub(crate) const OFFSET_MEMORY_DEVICE_SPEED: usize = 0x15;
-pub(crate) const OFFSET_MEMORY_DEVICE_EXTENDED_SPEED: usize = 0x54;
-pub(crate) const OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED: usize = 0x20;
-pub(crate) const OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED: usize = 0x58;
-pub(crate) const OFFSET_MEMORY_DEVICE_MIN_VOLTAGE: usize = 0x22;
-pub(crate) const OFFSET_MEMORY_DEVICE_MAX_VOLTAGE: usize = 0x24;
-pub(crate) const OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE: usize = 0x26;
+pub const OFFSET_MEMORY_ARRAY_USE: usize = 5;
+pub const OFFSET_MEMORY_DEVICE_ARRAY_HANDLE: usize = 4;
+pub const OFFSET_MEMORY_DEVICE_FORM_FACTOR: usize = 0x0e;
+pub const OFFSET_MEMORY_DEVICE_TYPE: usize = 0x12;
+pub const OFFSET_MEMORY_DEVICE_LOCATOR: usize = 0x10;
+pub const OFFSET_MEMORY_DEVICE_BANK_LOCATOR: usize = 0x11;
+pub const OFFSET_MEMORY_DEVICE_MANUFACTURER: usize = 0x17;
+pub const OFFSET_MEMORY_DEVICE_SERIAL: usize = 0x18;
+pub const OFFSET_MEMORY_DEVICE_PART_NUMBER: usize = 0x1a;
+pub const OFFSET_MEMORY_DEVICE_RANKS: usize = 0x1b;
+pub const OFFSET_MEMORY_DEVICE_TOTAL_WIDTH: usize = 0x08;
+pub const OFFSET_MEMORY_DEVICE_DATA_WIDTH: usize = 0x0a;
+pub const OFFSET_MEMORY_DEVICE_SIZE: usize = 0x0c;
+pub const OFFSET_MEMORY_DEVICE_EXTENDED_SIZE: usize = 0x1c;
+pub const OFFSET_MEMORY_DEVICE_SPEED: usize = 0x15;
+pub const OFFSET_MEMORY_DEVICE_EXTENDED_SPEED: usize = 0x54;
+pub const OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED: usize = 0x20;
+pub const OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED: usize = 0x58;
+pub const OFFSET_MEMORY_DEVICE_MIN_VOLTAGE: usize = 0x22;
+pub const OFFSET_MEMORY_DEVICE_MAX_VOLTAGE: usize = 0x24;
+pub const OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE: usize = 0x26;
 
-pub(crate) const MIN_MEMORY_ARRAY_LENGTH: usize = 0x0f;
-pub(crate) const MIN_MEMORY_DEVICE_LENGTH: usize = 0x15;
-pub(crate) const LOGICAL_MEMORY_TYPE: u8 = 0x1f;
+pub const MIN_MEMORY_ARRAY_LENGTH: usize = 0x0f;
+pub const MIN_MEMORY_DEVICE_LENGTH: usize = 0x15;
+pub const LOGICAL_MEMORY_TYPE: u8 = 0x1f;
