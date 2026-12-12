@@ -36,7 +36,7 @@ impl MemoryDeviceType {
     #[allow(dead_code)]
     pub const LPDDR5: Self = Self(0x23);
     #[allow(dead_code)]
-    pub const LPDDR5X: Self = Self(0x24);
+    pub const HBM3: Self = Self(0x24);
     #[allow(dead_code)]
     pub const UNKNOWN: Self = Self(0x00);
     #[allow(dead_code)]
@@ -53,7 +53,7 @@ pub fn memory_type_name(code: u8) -> Option<&'static str> {
         m.insert(0x1e, "LPDDR4");
         m.insert(0x22, "DDR5");
         m.insert(0x23, "LPDDR5");
-        m.insert(0x24, "LPDDR5X");
+        m.insert(0x24, "HBM3");
         m
     });
     MAP.get(&code).copied()
@@ -165,3 +165,14 @@ pub const OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE: usize = 0x26;
 pub const MIN_MEMORY_ARRAY_LENGTH: usize = 0x0f;
 pub const MIN_MEMORY_DEVICE_LENGTH: usize = 0x15;
 pub const LOGICAL_MEMORY_TYPE: u8 = 0x1f;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_hbm3_for_memory_type_0x24() {
+        assert_eq!(MemoryDeviceType::HBM3.0, 0x24);
+        assert_eq!(memory_type_name(0x24), Some("HBM3"));
+    }
+}
