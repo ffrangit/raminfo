@@ -236,7 +236,10 @@ fn display_optional(value: Option<&str>) -> String {
 }
 
 fn display_text(value: &str) -> String {
-    value.to_owned()
+    value
+        .chars()
+        .flat_map(|character| character.escape_debug())
+        .collect()
 }
 
 fn format_bits(value: Option<u16>) -> String {
@@ -323,7 +326,26 @@ mod tests {
         assert_eq!(format_bytes(256 * 1024), "256.00 KiB");
         assert_eq!(format_bytes(512 * 1024 * 1024), "512.00 MiB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GiB");
-        assert_eq!(display_text("DIMM\u{1b}[2J\nA"), "DIMM\u{1b}[2J\nA");
+        let escaped = display_text("DIMM\u{1b}[2J\nA\r");
+        assert_eq!(escaped, "DIMM\\u{1b}[2J\\nA\\r");
+        assert!(!escaped.contains('\u{1b}'));
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\r'));
         assert_eq!(display_text("Memória"), "Memória");
+    }
+
+    #[test]
+    fn text_report_escapes_dmi_string_controls() {
+        let firmware_locator = "DIMM\u{1b}[2J\nA";
+        let module = MemoryDevice::Empty(EmptySlot {
+            slot_index: 2,
+            locator: Some(firmware_locator.to_owned()),
+            bank_locator: None,
+        });
+
+        let report = text_report(1024, &[&module]);
+        assert!(report.contains("Ranura 2 (DIMM\\u{1b}[2J\\nA)"));
+        assert!(!report.contains(firmware_locator));
+        assert!(!report.contains('\u{1b}'));
     }
 }
