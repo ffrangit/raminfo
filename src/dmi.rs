@@ -267,12 +267,11 @@ fn dmi_string(index: Option<u8>, strings: &[&[u8]]) -> Option<String> {
 }
 
 pub fn read_structure_length(header: &[u8]) -> Result<usize> {
-    let length = usize::from(header[1]);
-    if length != 0xff {
-        return Ok(length);
+    if header.len() < 4 {
+        return Err(invalid_table());
     }
-    let extended = header.get(2..4).ok_or_else(invalid_table)?;
-    Ok(u16::from_le_bytes([extended[0], extended[1]]) as usize)
+    let length = header.get(1).copied().ok_or_else(invalid_table)?;
+    Ok(usize::from(length))
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
@@ -456,6 +455,47 @@ mod tests {
         video_only.extend(dmi_record(SmbiosType::MEMORY_DEVICE.0, video_device, &[]));
         assert!(memory_devices(&video_only).is_err());
         assert!(memory_devices(&dmi_record(SmbiosType::MEMORY_ARRAY.0, vec![0; 6], &[])).is_err());
+    }
+
+    #[test]
+    fn reads_255_byte_structure_without_losing_alignment() {
+        let mut oem = vec![0; 255];
+        oem[2..4].copy_from_slice(&1u16.to_le_bytes());
+        let mut table = dmi_record(0x80, oem, &[]);
+        table.extend(memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0));
+
+        let mut module = vec![0; MIN_MEMORY_DEVICE_LENGTH];
+        module[4..6].copy_from_slice(&1u16.to_le_bytes());
+        module[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
+            .copy_from_slice(&8192u16.to_le_bytes());
+        module[OFFSET_MEMORY_DEVICE_LOCATOR] = 1;
+        table.extend(dmi_record(
+            SmbiosType::MEMORY_DEVICE.0,
+            module,
+            &["DIMM_A1"],
+        ));
+        table.extend(dmi_record(
+            SmbiosType::END_OF_TABLE.0,
+            vec![0; 4],
+            &[],
+        ));
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].slot_index(), 1);
+        assert_eq!(devices[0].locator(), Some("DIMM_A1"));
+        assert!(devices[0].installed());
+    }
+
+    #[test]
+    fn rejects_incomplete_structure_headers() {
+        for header in [&[][..], &[17][..], &[17, 255][..]] {
+            assert!(matches!(
+                read_structure_length(header),
+                Err(RaminfoError::InvalidData(_))
+            ));
+        }
+        assert_eq!(read_structure_length(&[17, 255, 0, 0]).unwrap(), 255);
     }
 
     #[test]
