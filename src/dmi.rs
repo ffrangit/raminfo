@@ -138,19 +138,10 @@ pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
             if formatted.len() > OFFSET_MEMORY_DEVICE_TYPE
                 && formatted[OFFSET_MEMORY_DEVICE_TYPE] != LOGICAL_MEMORY_TYPE
             {
-                let strings: Vec<&[u8]> = if strings_end == formatted_end {
-                    Vec::new()
-                } else {
-                    table[formatted_end..strings_end]
-                        .split(|byte| *byte == 0)
-                        .collect()
-                };
+                let strings = &table[formatted_end..strings_end];
                 let array_handle = read_u16(formatted, OFFSET_MEMORY_DEVICE_ARRAY_HANDLE)
                     .ok_or_else(invalid_table)?;
-                devices.push((
-                    array_handle,
-                    parse_memory_device(formatted, &strings, 0),
-                ));
+                devices.push((array_handle, formatted, strings));
             }
         }
 
@@ -162,12 +153,9 @@ pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
 
     let devices: Vec<MemoryDevice> = devices
         .into_iter()
-        .filter(|(handle, _)| system_arrays.contains(handle))
+        .filter(|(handle, _, _)| system_arrays.contains(handle))
         .enumerate()
-        .map(|(index, (_, mut device))| {
-            device.set_slot_index(index + 1);
-            device
-        })
+        .map(|(index, (_, data, strings))| parse_memory_device(data, strings, index + 1))
         .collect();
 
     if devices.is_empty() {
@@ -182,7 +170,7 @@ fn invalid_table() -> RaminfoError {
     RaminfoError::InvalidData("la tabla SMBIOS está incompleta o dañada".to_owned())
 }
 
-fn parse_memory_device(data: &[u8], strings: &[&[u8]], slot_index: usize) -> MemoryDevice {
+fn parse_memory_device(data: &[u8], strings: &[u8], slot_index: usize) -> MemoryDevice {
     let installed = read_u16(data, OFFSET_MEMORY_DEVICE_SIZE) != Some(0);
     let locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_LOCATOR).copied(), strings);
     let bank_locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_BANK_LOCATOR).copied(), strings);
@@ -242,15 +230,6 @@ fn parse_memory_device(data: &[u8], strings: &[&[u8]], slot_index: usize) -> Mem
     })
 }
 
-impl MemoryDevice {
-    fn set_slot_index(&mut self, index: usize) {
-        match self {
-            MemoryDevice::Installed(m) => m.slot_index = index,
-            MemoryDevice::Empty(m) => m.slot_index = index,
-        }
-    }
-}
-
 fn known_width(width: Option<u16>) -> Option<u16> {
     width.filter(|value| *value != UNKNOWN_WIDTH)
 }
@@ -259,9 +238,11 @@ fn known_voltage(voltage: Option<u16>) -> Option<u16> {
     voltage.filter(|value| *value != UNKNOWN_VOLTAGE)
 }
 
-fn dmi_string(index: Option<u8>, strings: &[&[u8]]) -> Option<String> {
+fn dmi_string(index: Option<u8>, strings: &[u8]) -> Option<String> {
     let index = usize::from(index?);
-    let bytes = strings.get(index.checked_sub(1)?)?;
+    let bytes = strings
+        .split(|byte| *byte == 0)
+        .nth(index.checked_sub(1)?)?;
     let value = String::from_utf8_lossy(bytes).trim().to_owned();
     (!value.is_empty()).then_some(value)
 }

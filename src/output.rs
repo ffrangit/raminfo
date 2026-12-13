@@ -6,9 +6,9 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-struct JsonReport {
+struct JsonReport<'a> {
     total_system_bytes: u64,
-    modules: Vec<MemoryDevice>,
+    modules: &'a [&'a MemoryDevice],
 }
 
 #[derive(Serialize)]
@@ -195,10 +195,9 @@ pub fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
 }
 
 pub fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
-    let modules_owned: Vec<MemoryDevice> = modules.iter().map(|m| (*m).clone()).collect();
     let report = JsonReport {
         total_system_bytes: total_bytes,
-        modules: modules_owned,
+        modules,
     };
     serde_json::to_string_pretty(&report).unwrap()
 }

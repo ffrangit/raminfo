@@ -18,10 +18,31 @@ pub fn system_memory_bytes(meminfo: &str) -> Result<u64> {
 }
 
 pub fn memory_usage(meminfo: &str) -> Result<MemoryUsage> {
-    let total_bytes = field_bytes(meminfo, "MemTotal")?;
-    let available_bytes = field_bytes(meminfo, "MemAvailable")?;
-    let swap_total_bytes = field_bytes(meminfo, "SwapTotal")?;
-    let swap_free_bytes = field_bytes(meminfo, "SwapFree")?;
+    let mut total_bytes = None;
+    let mut available_bytes = None;
+    let mut swap_total_bytes = None;
+    let mut swap_free_bytes = None;
+
+    for line in meminfo.lines() {
+        let Some((key, _)) = line.split_once(':') else {
+            continue;
+        };
+        let target = match key {
+            "MemTotal" => &mut total_bytes,
+            "MemAvailable" => &mut available_bytes,
+            "SwapTotal" => &mut swap_total_bytes,
+            "SwapFree" => &mut swap_free_bytes,
+            _ => continue,
+        };
+        if target.is_none() {
+            *target = Some(line_bytes(line, key)?);
+        }
+    }
+
+    let total_bytes = total_bytes.ok_or_else(|| missing_field("MemTotal"))?;
+    let available_bytes = available_bytes.ok_or_else(|| missing_field("MemAvailable"))?;
+    let swap_total_bytes = swap_total_bytes.ok_or_else(|| missing_field("SwapTotal"))?;
+    let swap_free_bytes = swap_free_bytes.ok_or_else(|| missing_field("SwapFree"))?;
     let used_estimated_bytes = total_bytes.checked_sub(available_bytes).ok_or_else(|| {
         RaminfoError::InvalidData("MemAvailable supera MemTotal".to_owned())
     })?;
@@ -43,9 +64,15 @@ fn field_bytes(meminfo: &str, key: &str) -> Result<u64> {
     let line = meminfo
         .lines()
         .find(|line| line.split_once(':').is_some_and(|(name, _)| name == key))
-        .ok_or_else(|| {
-            RaminfoError::InvalidData(format!("{key} no aparece en /proc/meminfo"))
-        })?;
+        .ok_or_else(|| missing_field(key))?;
+    line_bytes(line, key)
+}
+
+fn missing_field(key: &str) -> RaminfoError {
+    RaminfoError::InvalidData(format!("{key} no aparece en /proc/meminfo"))
+}
+
+fn line_bytes(line: &str, key: &str) -> Result<u64> {
     let mut fields = line.split_whitespace();
     let _name = fields.next();
     let kib = fields
