@@ -1,10 +1,5 @@
 use raminfo::{dmi, dmi_constants::*, errors::RaminfoError, meminfo, output};
-use std::{fs, process::Command};
-
-fn load_fixture(name: &str) -> Vec<u8> {
-    let path = format!("tests/fixtures/{name}");
-    fs::read(&path).unwrap_or_else(|_| panic!("fixture not found: {path}"))
-}
+use std::process::Command;
 
 fn dmi_record(kind: u8, mut formatted: Vec<u8>, strings: &[&str]) -> Vec<u8> {
     formatted[0] = kind;
@@ -70,8 +65,7 @@ fn non_system_memory_array_returns_not_found() {
 
 #[test]
 fn real_dmi_fixture_preserves_module_order_types_and_indices() {
-    let table = load_fixture("dmi_table.bin");
-    let devices = dmi::memory_devices(&table).expect("parse real DMI table");
+    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
     assert_eq!(
         device_summary(&devices),
         vec![
@@ -92,8 +86,7 @@ fn real_dmi_fixture_preserves_module_order_types_and_indices() {
 
 #[test]
 fn text_report_renders_real_dmi_fixture() {
-    let table = load_fixture("dmi_table.bin");
-    let devices = dmi::memory_devices(&table).expect("parse real DMI table");
+    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
     let total_bytes = 8 * 1024 * 1024 * 1024;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let report = output::text_report(total_bytes, &refs);
@@ -118,8 +111,7 @@ fn text_report_renders_real_dmi_fixture() {
 
 #[test]
 fn json_report_renders_real_dmi_fixture() {
-    let table = load_fixture("dmi_table.bin");
-    let devices = dmi::memory_devices(&table).expect("parse real DMI table");
+    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
     let total_bytes = 8 * 1024 * 1024 * 1024;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let json = output::json_report(total_bytes, &refs);
@@ -158,8 +150,8 @@ fn json_report_renders_real_dmi_fixture() {
 
 #[test]
 fn meminfo_fixture_produces_usage_text_and_json_reports() {
-    let meminfo = fs::read_to_string("tests/fixtures/meminfo.txt").expect("fixture");
-    let usage = meminfo::memory_usage(&meminfo).expect("parse meminfo");
+    let meminfo = include_str!("fixtures/meminfo.txt");
+    let usage = meminfo::memory_usage(meminfo).expect("parse meminfo");
     assert_eq!(usage.total_bytes, 8_589_934_592);
     assert_eq!(usage.available_bytes, 4_294_967_296);
     assert_eq!(usage.used_estimated_bytes, 4_294_967_296);
@@ -190,8 +182,8 @@ fn meminfo_fixture_produces_usage_text_and_json_reports() {
 
 #[test]
 fn mixed_slots_preserve_order_and_exclude_devices_without_system_array() {
-    let table = load_fixture("mixed_slots.bin");
-    let devices = dmi::memory_devices(&table).expect("parse mixed slots");
+    let devices = dmi::memory_devices(include_bytes!("fixtures/mixed_slots.bin"))
+        .expect("parse mixed slots");
     assert_eq!(
         device_summary(&devices),
         vec![
@@ -217,8 +209,8 @@ fn memory_device_without_double_nul_terminator_returns_invalid_data() {
 
 #[test]
 fn multiple_system_arrays_preserve_module_order_types_and_indices() {
-    let table = load_fixture("multi_array.bin");
-    let devices = dmi::memory_devices(&table).expect("parse multi-array");
+    let devices = dmi::memory_devices(include_bytes!("fixtures/multi_array.bin"))
+        .expect("parse multi-array");
     assert_eq!(
         device_summary(&devices),
         vec![
@@ -232,8 +224,7 @@ fn multiple_system_arrays_preserve_module_order_types_and_indices() {
 
 #[test]
 fn empty_system_array_fixture_returns_not_found() {
-    let table = load_fixture("empty_system_array.bin");
-    let result = dmi::memory_devices(&table);
+    let result = dmi::memory_devices(include_bytes!("fixtures/empty_system_array.bin"));
     assert!(matches!(result, Err(RaminfoError::NotFound(_))));
 }
 

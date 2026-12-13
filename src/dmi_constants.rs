@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmbiosType(pub u8);
 
@@ -17,196 +15,133 @@ impl MemoryArrayUse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct MemoryDeviceType(pub u8);
 
 impl MemoryDeviceType {
-    #[allow(dead_code)]
     pub const OTHER: Self = Self(0x01);
-    #[allow(dead_code)]
     pub const UNKNOWN: Self = Self(0x02);
-    #[allow(dead_code)]
     pub const DRAM: Self = Self(0x03);
-    #[allow(dead_code)]
     pub const EDRAM: Self = Self(0x04);
-    #[allow(dead_code)]
     pub const VRAM: Self = Self(0x05);
-    #[allow(dead_code)]
     pub const SRAM: Self = Self(0x06);
-    #[allow(dead_code)]
     pub const RAM: Self = Self(0x07);
-    #[allow(dead_code)]
     pub const ROM: Self = Self(0x08);
-    #[allow(dead_code)]
     pub const FLASH: Self = Self(0x09);
-    #[allow(dead_code)]
     pub const EEPROM: Self = Self(0x0a);
-    #[allow(dead_code)]
     pub const FEPROM: Self = Self(0x0b);
-    #[allow(dead_code)]
     pub const EPROM: Self = Self(0x0c);
-    #[allow(dead_code)]
     pub const CDRAM: Self = Self(0x0d);
-    #[allow(dead_code)]
     pub const THREE_DRAM: Self = Self(0x0e);
-    #[allow(dead_code)]
     pub const SDRAM: Self = Self(0x0f);
-    #[allow(dead_code)]
     pub const SGRAM: Self = Self(0x10);
-    #[allow(dead_code)]
     pub const RDRAM: Self = Self(0x11);
-    #[allow(dead_code)]
     pub const DDR: Self = Self(0x12);
-    #[allow(dead_code)]
     pub const DDR2: Self = Self(0x13);
-    #[allow(dead_code)]
     pub const DDR2_FB_DIMM: Self = Self(0x14);
-    #[allow(dead_code)]
     pub const DDR3: Self = Self(0x18);
-    #[allow(dead_code)]
     pub const FBD2: Self = Self(0x19);
-    #[allow(dead_code)]
     pub const DDR4: Self = Self(0x1a);
-    #[allow(dead_code)]
     pub const LPDDR: Self = Self(0x1b);
-    #[allow(dead_code)]
     pub const LPDDR2: Self = Self(0x1c);
-    #[allow(dead_code)]
     pub const LPDDR3: Self = Self(0x1d);
-    #[allow(dead_code)]
     pub const LPDDR4: Self = Self(0x1e);
-    #[allow(dead_code)]
     pub const LOGICAL_NON_VOLATILE: Self = Self(0x1f);
-    #[allow(dead_code)]
     pub const HBM: Self = Self(0x20);
-    #[allow(dead_code)]
     pub const HBM2: Self = Self(0x21);
-    #[allow(dead_code)]
     pub const DDR5: Self = Self(0x22);
-    #[allow(dead_code)]
     pub const LPDDR5: Self = Self(0x23);
-    #[allow(dead_code)]
     pub const HBM3: Self = Self(0x24);
-    #[allow(dead_code)]
     pub const MRDIMM: Self = Self(0x25);
-    #[allow(dead_code)]
     pub const LPDDR6: Self = Self(0x26);
 }
 
 pub fn memory_type_name(code: u8) -> Option<&'static str> {
-    static MAP: once_cell::sync::Lazy<HashMap<u8, &'static str>> = once_cell::sync::Lazy::new(|| {
-        let mut m = HashMap::new();
-        m.insert(MemoryDeviceType::OTHER.0, "Otro");
-        m.insert(MemoryDeviceType::DRAM.0, "DRAM");
-        m.insert(MemoryDeviceType::EDRAM.0, "EDRAM");
-        m.insert(MemoryDeviceType::VRAM.0, "VRAM");
-        m.insert(MemoryDeviceType::SRAM.0, "SRAM");
-        m.insert(MemoryDeviceType::RAM.0, "RAM");
-        m.insert(MemoryDeviceType::ROM.0, "ROM");
-        m.insert(MemoryDeviceType::FLASH.0, "FLASH");
-        m.insert(MemoryDeviceType::EEPROM.0, "EEPROM");
-        m.insert(MemoryDeviceType::FEPROM.0, "FEPROM");
-        m.insert(MemoryDeviceType::EPROM.0, "EPROM");
-        m.insert(MemoryDeviceType::CDRAM.0, "CDRAM");
-        m.insert(MemoryDeviceType::THREE_DRAM.0, "3DRAM");
-        m.insert(MemoryDeviceType::SDRAM.0, "SDRAM");
-        m.insert(MemoryDeviceType::SGRAM.0, "SGRAM");
-        m.insert(MemoryDeviceType::RDRAM.0, "RDRAM");
-        m.insert(MemoryDeviceType::DDR.0, "DDR");
-        m.insert(MemoryDeviceType::DDR2.0, "DDR2");
-        m.insert(MemoryDeviceType::DDR2_FB_DIMM.0, "DDR2 FB-DIMM");
-        m.insert(MemoryDeviceType::DDR3.0, "DDR3");
-        m.insert(MemoryDeviceType::FBD2.0, "FBD2");
-        m.insert(MemoryDeviceType::DDR4.0, "DDR4");
-        m.insert(MemoryDeviceType::LPDDR.0, "LPDDR");
-        m.insert(MemoryDeviceType::LPDDR2.0, "LPDDR2");
-        m.insert(MemoryDeviceType::LPDDR3.0, "LPDDR3");
-        m.insert(MemoryDeviceType::LPDDR4.0, "LPDDR4");
-        m.insert(
-            MemoryDeviceType::LOGICAL_NON_VOLATILE.0,
-            "Logical non-volatile device",
-        );
-        m.insert(MemoryDeviceType::HBM.0, "HBM");
-        m.insert(MemoryDeviceType::HBM2.0, "HBM2");
-        m.insert(MemoryDeviceType::DDR5.0, "DDR5");
-        m.insert(MemoryDeviceType::LPDDR5.0, "LPDDR5");
-        m.insert(MemoryDeviceType::HBM3.0, "HBM3");
-        m.insert(MemoryDeviceType::MRDIMM.0, "MRDIMM");
-        m.insert(MemoryDeviceType::LPDDR6.0, "LPDDR6");
-        m
-    });
-    MAP.get(&code).copied()
+    match MemoryDeviceType(code) {
+        MemoryDeviceType::OTHER => Some("Otro"),
+        MemoryDeviceType::DRAM => Some("DRAM"),
+        MemoryDeviceType::EDRAM => Some("EDRAM"),
+        MemoryDeviceType::VRAM => Some("VRAM"),
+        MemoryDeviceType::SRAM => Some("SRAM"),
+        MemoryDeviceType::RAM => Some("RAM"),
+        MemoryDeviceType::ROM => Some("ROM"),
+        MemoryDeviceType::FLASH => Some("FLASH"),
+        MemoryDeviceType::EEPROM => Some("EEPROM"),
+        MemoryDeviceType::FEPROM => Some("FEPROM"),
+        MemoryDeviceType::EPROM => Some("EPROM"),
+        MemoryDeviceType::CDRAM => Some("CDRAM"),
+        MemoryDeviceType::THREE_DRAM => Some("3DRAM"),
+        MemoryDeviceType::SDRAM => Some("SDRAM"),
+        MemoryDeviceType::SGRAM => Some("SGRAM"),
+        MemoryDeviceType::RDRAM => Some("RDRAM"),
+        MemoryDeviceType::DDR => Some("DDR"),
+        MemoryDeviceType::DDR2 => Some("DDR2"),
+        MemoryDeviceType::DDR2_FB_DIMM => Some("DDR2 FB-DIMM"),
+        MemoryDeviceType::DDR3 => Some("DDR3"),
+        MemoryDeviceType::FBD2 => Some("FBD2"),
+        MemoryDeviceType::DDR4 => Some("DDR4"),
+        MemoryDeviceType::LPDDR => Some("LPDDR"),
+        MemoryDeviceType::LPDDR2 => Some("LPDDR2"),
+        MemoryDeviceType::LPDDR3 => Some("LPDDR3"),
+        MemoryDeviceType::LPDDR4 => Some("LPDDR4"),
+        MemoryDeviceType::LOGICAL_NON_VOLATILE => Some("Logical non-volatile device"),
+        MemoryDeviceType::HBM => Some("HBM"),
+        MemoryDeviceType::HBM2 => Some("HBM2"),
+        MemoryDeviceType::DDR5 => Some("DDR5"),
+        MemoryDeviceType::LPDDR5 => Some("LPDDR5"),
+        MemoryDeviceType::HBM3 => Some("HBM3"),
+        MemoryDeviceType::MRDIMM => Some("MRDIMM"),
+        MemoryDeviceType::LPDDR6 => Some("LPDDR6"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct FormFactor(pub u8);
 
 impl FormFactor {
-    #[allow(dead_code)]
     pub const OTHER: Self = Self(0x01);
-    #[allow(dead_code)]
     pub const UNKNOWN: Self = Self(0x02);
-    #[allow(dead_code)]
     pub const SIMM: Self = Self(0x03);
-    #[allow(dead_code)]
     pub const SIP: Self = Self(0x04);
-    #[allow(dead_code)]
     pub const CHIP: Self = Self(0x05);
-    #[allow(dead_code)]
     pub const DIP: Self = Self(0x06);
-    #[allow(dead_code)]
     pub const ZIP: Self = Self(0x07);
-    #[allow(dead_code)]
     pub const PROPRIETARY: Self = Self(0x08);
-    #[allow(dead_code)]
     pub const DIMM: Self = Self(0x09);
-    #[allow(dead_code)]
     pub const TSOP: Self = Self(0x0a);
-    #[allow(dead_code)]
     pub const CHIP_ROW: Self = Self(0x0b);
-    #[allow(dead_code)]
     pub const RIMM: Self = Self(0x0c);
-    #[allow(dead_code)]
     pub const SODIMM: Self = Self(0x0d);
-    #[allow(dead_code)]
     pub const SRIMM: Self = Self(0x0e);
-    #[allow(dead_code)]
     pub const FB_DIMM: Self = Self(0x0f);
-    #[allow(dead_code)]
     pub const DIE: Self = Self(0x10);
-    #[allow(dead_code)]
     pub const CAMM: Self = Self(0x11);
-    #[allow(dead_code)]
     pub const CUDIMM: Self = Self(0x12);
-    #[allow(dead_code)]
     pub const CSODIMM: Self = Self(0x13);
 }
 
 pub fn form_factor_name(code: u8) -> Option<&'static str> {
-    static MAP: once_cell::sync::Lazy<HashMap<u8, &'static str>> = once_cell::sync::Lazy::new(|| {
-        let mut m = HashMap::new();
-        m.insert(FormFactor::OTHER.0, "Otro");
-        m.insert(FormFactor::SIMM.0, "SIMM");
-        m.insert(FormFactor::SIP.0, "SIP");
-        m.insert(FormFactor::CHIP.0, "Chip");
-        m.insert(FormFactor::DIP.0, "DIP");
-        m.insert(FormFactor::ZIP.0, "ZIP");
-        m.insert(FormFactor::PROPRIETARY.0, "Tarjeta propietaria");
-        m.insert(FormFactor::DIMM.0, "DIMM");
-        m.insert(FormFactor::TSOP.0, "TSOP");
-        m.insert(FormFactor::CHIP_ROW.0, "Fila de chips");
-        m.insert(FormFactor::RIMM.0, "RIMM");
-        m.insert(FormFactor::SODIMM.0, "SODIMM");
-        m.insert(FormFactor::SRIMM.0, "SRIMM");
-        m.insert(FormFactor::FB_DIMM.0, "FB-DIMM");
-        m.insert(FormFactor::DIE.0, "Die");
-        m.insert(FormFactor::CAMM.0, "CAMM");
-        m.insert(FormFactor::CUDIMM.0, "CUDIMM");
-        m.insert(FormFactor::CSODIMM.0, "CSODIMM");
-        m
-    });
-    MAP.get(&code).copied()
+    match FormFactor(code) {
+        FormFactor::OTHER => Some("Otro"),
+        FormFactor::SIMM => Some("SIMM"),
+        FormFactor::SIP => Some("SIP"),
+        FormFactor::CHIP => Some("Chip"),
+        FormFactor::DIP => Some("DIP"),
+        FormFactor::ZIP => Some("ZIP"),
+        FormFactor::PROPRIETARY => Some("Tarjeta propietaria"),
+        FormFactor::DIMM => Some("DIMM"),
+        FormFactor::TSOP => Some("TSOP"),
+        FormFactor::CHIP_ROW => Some("Fila de chips"),
+        FormFactor::RIMM => Some("RIMM"),
+        FormFactor::SODIMM => Some("SODIMM"),
+        FormFactor::SRIMM => Some("SRIMM"),
+        FormFactor::FB_DIMM => Some("FB-DIMM"),
+        FormFactor::DIE => Some("Die"),
+        FormFactor::CAMM => Some("CAMM"),
+        FormFactor::CUDIMM => Some("CUDIMM"),
+        FormFactor::CSODIMM => Some("CSODIMM"),
+        _ => None,
+    }
 }
 
 pub const UNKNOWN_WIDTH: u16 = 0xffff;

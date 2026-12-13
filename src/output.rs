@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 use crate::dmi::MemoryDevice;
 use crate::meminfo::MemoryUsage;
@@ -69,7 +69,8 @@ pub fn usage_json_report(usage: &MemoryUsage) -> String {
         swap_free_bytes: usage.swap_free_bytes,
         swap_used_bytes: usage.swap_used_bytes,
     };
-    serde_json::to_string_pretty(&report).unwrap()
+    serde_json::to_string_pretty(&report)
+        .expect("la serialización del informe de uso a JSON no debería fallar")
 }
 
 pub fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
@@ -86,13 +87,12 @@ pub fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
         writeln!(output).unwrap();
         let locator = display_text(module.locator().unwrap_or("sin ubicación"));
         writeln!(output, "Ranura {} ({locator})", module.slot_index()).unwrap();
-        if !module.installed() {
-            writeln!(output, "  Sin módulo instalado").unwrap();
-            continue;
-        }
         let installed = match module {
-            MemoryDevice::Installed(m) => m,
-            MemoryDevice::Empty(_) => unreachable!(),
+            MemoryDevice::Installed(module) => module,
+            MemoryDevice::Empty(_) => {
+                writeln!(output, "  Sin módulo instalado").unwrap();
+                continue;
+            }
         };
         writeln!(output, "  Identificación:").unwrap();
         writeln!(
@@ -199,7 +199,8 @@ pub fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
         total_system_bytes: total_bytes,
         modules,
     };
-    serde_json::to_string_pretty(&report).unwrap()
+    serde_json::to_string_pretty(&report)
+        .expect("la serialización del inventario a JSON no debería fallar")
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -230,15 +231,24 @@ fn format_fixed(bytes: u64, unit: u64, suffix: &str) -> String {
     format!("{whole}.{frac:02} {suffix}")
 }
 
-fn display_optional(value: Option<&str>) -> String {
-    value.map_or_else(|| "no informado".to_owned(), display_text)
+fn display_optional(value: Option<&str>) -> Cow<'_, str> {
+    value.map_or(Cow::Borrowed("no informado"), display_text)
 }
 
-fn display_text(value: &str) -> String {
-    value
+fn display_text(value: &str) -> Cow<'_, str> {
+    let needs_escape = value
         .chars()
-        .flat_map(|character| character.escape_debug())
-        .collect()
+        .any(|character| character.escape_debug().count() > 1);
+    if needs_escape {
+        Cow::Owned(
+            value
+                .chars()
+                .flat_map(|character| character.escape_debug())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(value)
+    }
 }
 
 fn format_bits(value: Option<u16>) -> String {
