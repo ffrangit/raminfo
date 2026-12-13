@@ -355,6 +355,20 @@ mod tests {
         dmi_record(SmbiosType::MEMORY_ARRAY.0, data, &[])
     }
 
+    fn installed_memory_device(array_handle: u16, locator: &str) -> Vec<u8> {
+        let mut data = vec![0; MIN_MEMORY_DEVICE_LENGTH];
+        data[OFFSET_MEMORY_DEVICE_ARRAY_HANDLE..OFFSET_MEMORY_DEVICE_ARRAY_HANDLE + 2]
+            .copy_from_slice(&array_handle.to_le_bytes());
+        data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
+            .copy_from_slice(&8192u16.to_le_bytes());
+        data[OFFSET_MEMORY_DEVICE_LOCATOR] = 1;
+        dmi_record(SmbiosType::MEMORY_DEVICE.0, data, &[locator])
+    }
+
+    fn end_of_table() -> Vec<u8> {
+        dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[])
+    }
+
     #[test]
     fn parses_modules_and_empty_socket() {
         let mut first = vec![0; 0x5c];
@@ -603,6 +617,153 @@ mod tests {
     }
 
     #[test]
+    fn minimum_length_memory_device_omits_unavailable_fields() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "DIMM_MIN"));
+        table.extend(end_of_table());
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        let MemoryDevice::Installed(module) = &devices[0] else {
+            panic!("expected installed module");
+        };
+        assert_eq!(module.locator.as_deref(), Some("DIMM_MIN"));
+        assert_eq!(module.size_bytes, Some(8192 * 1024 * 1024));
+        assert_eq!(module.ranks, None);
+        assert_eq!(module.speed_mt_s, None);
+        assert_eq!(module.configured_speed_mt_s, None);
+        assert_eq!(module.manufacturer, None);
+    }
+
+    #[test]
+    fn logical_memory_devices_are_excluded_without_slot_gaps() {
+        let mut logical = vec![0; MIN_MEMORY_DEVICE_LENGTH];
+        logical[OFFSET_MEMORY_DEVICE_ARRAY_HANDLE..OFFSET_MEMORY_DEVICE_ARRAY_HANDLE + 2]
+            .copy_from_slice(&1u16.to_le_bytes());
+        logical[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
+            .copy_from_slice(&1024u16.to_le_bytes());
+        logical[OFFSET_MEMORY_DEVICE_TYPE] = LOGICAL_MEMORY_TYPE;
+        logical[OFFSET_MEMORY_DEVICE_LOCATOR] = 1;
+
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(dmi_record(
+            SmbiosType::MEMORY_DEVICE.0,
+            logical,
+            &["LOGICAL"],
+        ));
+        table.extend(installed_memory_device(1, "DIMM_A1"));
+        table.extend(end_of_table());
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].slot_index(), 1);
+        assert_eq!(devices[0].locator(), Some("DIMM_A1"));
+    }
+
+    #[test]
+    fn records_after_end_of_table_are_ignored() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "BEFORE_EOT"));
+        table.extend(end_of_table());
+        table.extend(installed_memory_device(1, "AFTER_EOT"));
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].locator(), Some("BEFORE_EOT"));
+    }
+
+    #[test]
+    fn table_without_end_of_table_is_accepted() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "DIMM_A1"));
+
+        let devices = memory_devices(&table).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].locator(), Some("DIMM_A1"));
+    }
+
+    #[test]
+    fn dmi_strings_reject_zero_and_out_of_range_indices() {
+        let strings = b"DIMM_A1\0BANK 0";
+        assert_eq!(dmi_string(Some(0), strings), None);
+        assert_eq!(dmi_string(Some(3), strings), None);
+        assert_eq!(dmi_string(Some(2), strings).as_deref(), Some("BANK 0"));
+    }
+
+    #[test]
+    fn module_sizes_cover_normal_kib_unknown_and_zero_values() {
+        let mut data = vec![0; 0x5c];
+        let cases = [
+            (8192, Some(8192_u64 * 1024 * 1024)),
+            (SIZE_UNIT_KIB | 512, Some(512 * 1024)),
+            (0xffff, None),
+            (SIZE_UNIT_KIB, Some(0)),
+        ];
+        for (size, expected) in cases {
+            data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
+                .copy_from_slice(&size.to_le_bytes());
+            assert_eq!(module_size_bytes(&data), expected);
+        }
+    }
+
+    #[test]
+    fn maximum_speed_supports_normal_and_extended_values() {
+        let mut data = vec![0; 0x5c];
+        data[OFFSET_MEMORY_DEVICE_SPEED..OFFSET_MEMORY_DEVICE_SPEED + 2]
+            .copy_from_slice(&3200u16.to_le_bytes());
+        assert_eq!(
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_SPEED,
+            ),
+            Some(3200)
+        );
+
+        data[OFFSET_MEMORY_DEVICE_SPEED..OFFSET_MEMORY_DEVICE_SPEED + 2]
+            .copy_from_slice(&0xffffu16.to_le_bytes());
+        data[OFFSET_MEMORY_DEVICE_EXTENDED_SPEED..OFFSET_MEMORY_DEVICE_EXTENDED_SPEED + 4]
+            .copy_from_slice(&70000u32.to_le_bytes());
+        assert_eq!(
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_SPEED,
+            ),
+            Some(70000)
+        );
+
+        data[OFFSET_MEMORY_DEVICE_SPEED..OFFSET_MEMORY_DEVICE_SPEED + 2]
+            .copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_SPEED,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ranks_are_masked_and_zero_means_unreported() {
+        let mut data = vec![0; 0x5c];
+        data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
+            .copy_from_slice(&8192u16.to_le_bytes());
+        data[OFFSET_MEMORY_DEVICE_RANKS] = 0x82;
+        let MemoryDevice::Installed(module) = parse_memory_device(&data, b"", 1) else {
+            panic!("expected installed module");
+        };
+        assert_eq!(module.ranks, Some(2));
+
+        data[OFFSET_MEMORY_DEVICE_RANKS] = 0;
+        let MemoryDevice::Installed(module) = parse_memory_device(&data, b"", 1) else {
+            panic!("expected installed module");
+        };
+        assert_eq!(module.ranks, None);
+    }
+
+    #[test]
     fn end_of_table_without_double_nul_returns_invalid_data() {
         assert!(matches!(
             memory_devices(&[127, 4, 0, 0]),
@@ -611,15 +772,60 @@ mod tests {
     }
 
     #[test]
-    fn fuzz_random_bytes() {
-        let mut rng = fastrand::Rng::new();
+    fn mutated_smbios_tables_never_panic_and_keep_slot_indices_sequential() {
+        const SEED: u64 = 0x5eed_c0de;
+        println!("SMBIOS mutation seed: {SEED}");
+        let mut rng = fastrand::Rng::with_seed(SEED);
+        let mut base = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        let first_device = base.len();
+        base.extend(installed_memory_device(1, "DIMM_A1"));
+        let second_device = base.len();
+        base.extend(installed_memory_device(1, "DIMM_B1"));
+        let end = base.len();
+        base.extend(end_of_table());
+        let records = [0, first_device, second_device, end];
+        let devices = [first_device, second_device];
+
         for _ in 0..1000 {
-            let len = rng.usize(0..200);
-            let mut data = vec![0u8; len];
-            rng.fill(&mut data[..]);
-            let _ = memory_devices(&data);
-            if len >= 4 {
-                let _ = read_structure_length(&data[..4]);
+            let mut table = base.clone();
+            match rng.usize(0..5) {
+                0 => {
+                    let length = rng.usize(0..=table.len());
+                    table.truncate(length);
+                }
+                1 => {
+                    let offset = records[rng.usize(0..records.len())];
+                    table[offset + 1] = rng.u8(..);
+                }
+                2 => {
+                    let offset = records[rng.usize(0..records.len())];
+                    let handle = rng.u16(..).to_le_bytes();
+                    table[offset + 2..offset + 4].copy_from_slice(&handle);
+                }
+                3 => {
+                    let terminator = end + 4 + rng.usize(0..2);
+                    table[terminator] = 1;
+                }
+                4 => {
+                    let offset = devices[rng.usize(0..devices.len())];
+                    table[offset + OFFSET_MEMORY_DEVICE_LOCATOR] = rng.u8(..);
+                }
+                _ => unreachable!(),
+            }
+
+            let result = std::panic::catch_unwind(|| memory_devices(&table));
+            match result {
+                Ok(Ok(parsed)) => {
+                    for (index, device) in parsed.iter().enumerate() {
+                        assert_eq!(
+                            device.slot_index(),
+                            index + 1,
+                            "seed={SEED} input={table:?}"
+                        );
+                    }
+                }
+                Ok(Err(_)) => {}
+                Err(_) => panic!("SMBIOS parser panicked: seed={SEED} input={table:?}"),
             }
         }
     }

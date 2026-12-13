@@ -1,5 +1,5 @@
 use raminfo::{dmi, dmi_constants::*, errors::RaminfoError, meminfo, output};
-use std::fs;
+use std::{fs, process::Command};
 
 fn load_fixture(name: &str) -> Vec<u8> {
     let path = format!("tests/fixtures/{name}");
@@ -97,8 +97,23 @@ fn text_report_renders_real_dmi_fixture() {
     let total_bytes = 8 * 1024 * 1024 * 1024;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let report = output::text_report(total_bytes, &refs);
-    assert!(report.contains("RAM INFO"));
-    assert!(report.contains("Ranura"));
+
+    assert!(report.contains("Memoria total del sistema: 8.00 GiB"));
+    assert!(report.contains("Ranura 1 (DIMM_A1)"));
+    assert!(report.contains("Banco: BANK 0"));
+    assert!(report.contains("Tipo: DDR5"));
+    assert!(report.contains("Formato: SODIMM"));
+    assert!(report.contains("Fabricante: Micron"));
+    assert!(report.contains("Modelo: MTC123"));
+    assert!(report.contains("Número de serie: TEST-SERIAL"));
+    assert!(report.contains("Capacidad: 32.00 TiB"));
+    assert!(report.contains("Ranks: 2"));
+    assert!(report.contains("Ancho de datos: 64 bits"));
+    assert!(report.contains("Ancho total: 72 bits"));
+    assert!(report.contains("Velocidad configurada: 5200 MT/s"));
+    assert!(report.contains("Voltaje configurado: 1.050 V"));
+    assert!(report.contains("Ranura 2 (DIMM_B1)"));
+    assert!(report.contains("Sin módulo instalado"));
 }
 
 #[test]
@@ -108,23 +123,69 @@ fn json_report_renders_real_dmi_fixture() {
     let total_bytes = 8 * 1024 * 1024 * 1024;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let json = output::json_report(total_bytes, &refs);
-    assert!(json.contains("total_system_bytes"));
-    assert!(json.contains("modules"));
-    assert!(json.starts_with('{'));
-    assert!(json.ends_with('}'));
+    let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON report");
+    let expected = serde_json::json!({
+        "total_system_bytes": 8_589_934_592u64,
+        "modules": [
+            {
+                "slot_index": 1,
+                "slot": "DIMM_A1",
+                "bank": "BANK 0",
+                "type": "DDR5",
+                "form_factor": "SODIMM",
+                "manufacturer": "Micron",
+                "model": "MTC123",
+                "serial_number": "TEST-SERIAL",
+                "capacity_bytes": 35_184_372_088_832u64,
+                "ranks": 2,
+                "data_width_bits": 64,
+                "total_width_bits": 72,
+                "max_speed_mt_s": null,
+                "configured_speed_mt_s": 5200,
+                "min_voltage_mv": 1000,
+                "max_voltage_mv": 1100,
+                "configured_voltage_mv": 1050
+            },
+            {
+                "slot_index": 2,
+                "slot": "DIMM_B1",
+                "bank": null
+            }
+        ]
+    });
+    assert_eq!(value, expected);
 }
 
 #[test]
 fn meminfo_fixture_produces_usage_text_and_json_reports() {
     let meminfo = fs::read_to_string("tests/fixtures/meminfo.txt").expect("fixture");
     let usage = meminfo::memory_usage(&meminfo).expect("parse meminfo");
-    assert!(usage.total_bytes > 0);
-    assert!(usage.used_estimated_bytes <= usage.total_bytes);
+    assert_eq!(usage.total_bytes, 8_589_934_592);
+    assert_eq!(usage.available_bytes, 4_294_967_296);
+    assert_eq!(usage.used_estimated_bytes, 4_294_967_296);
+    assert_eq!(usage.swap_total_bytes, 4_294_967_296);
+    assert_eq!(usage.swap_free_bytes, 3_221_225_472);
+    assert_eq!(usage.swap_used_bytes, 1_073_741_824);
 
     let text = output::usage_text_report(&usage);
-    assert!(text.contains("USO DE MEMORIA"));
+    assert!(text.contains("RAM total: 8.00 GiB"));
+    assert!(text.contains("RAM disponible (estimada): 4.00 GiB"));
+    assert!(text.contains("RAM usada (estimada): 4.00 GiB"));
+    assert!(text.contains("Swap total: 4.00 GiB"));
+    assert!(text.contains("Swap libre: 3.00 GiB"));
+    assert!(text.contains("Swap usada: 1.00 GiB"));
+
     let json = output::usage_json_report(&usage);
-    assert!(json.contains("total_system_bytes"));
+    let value: serde_json::Value = serde_json::from_str(&json).expect("valid usage JSON");
+    let expected = serde_json::json!({
+        "total_system_bytes": 8_589_934_592u64,
+        "available_bytes": 4_294_967_296u64,
+        "used_estimated_bytes": 4_294_967_296u64,
+        "swap_total_bytes": 4_294_967_296u64,
+        "swap_free_bytes": 3_221_225_472u64,
+        "swap_used_bytes": 1_073_741_824u64
+    });
+    assert_eq!(value, expected);
 }
 
 #[test]
@@ -174,4 +235,46 @@ fn empty_system_array_fixture_returns_not_found() {
     let table = load_fixture("empty_system_array.bin");
     let result = dmi::memory_devices(&table);
     assert!(matches!(result, Err(RaminfoError::NotFound(_))));
+}
+
+#[test]
+fn executable_help_succeeds_and_documents_usage() {
+    let output = Command::new(env!("CARGO_BIN_EXE_raminfo"))
+        .arg("--help")
+        .output()
+        .expect("run raminfo --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
+    assert!(stdout.contains("Uso: raminfo"));
+    assert!(stdout.contains("--usage"));
+    assert!(stdout.contains("--slot NOMBRE"));
+}
+
+#[test]
+fn executable_rejects_unknown_options_with_exit_code_one() {
+    let output = Command::new(env!("CARGO_BIN_EXE_raminfo"))
+        .arg("--opcion-inexistente")
+        .output()
+        .expect("run raminfo with invalid option");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
+    assert!(stderr.contains("Error: Entrada inválida: opción desconocida"));
+    assert!(stderr.contains("--opcion-inexistente"));
+}
+
+#[test]
+fn executable_usage_succeeds_without_smbios_access() {
+    let output = Command::new(env!("CARGO_BIN_EXE_raminfo"))
+        .arg("--usage")
+        .output()
+        .expect("run raminfo --usage");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 usage");
+    assert!(stdout.contains("USO DE MEMORIA"));
+    assert!(stdout.contains("RAM total:"));
+    assert!(stdout.contains("Swap usada:"));
 }

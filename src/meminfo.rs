@@ -95,17 +95,98 @@ fn line_bytes(line: &str, key: &str) -> Result<u64> {
 mod tests {
     use super::*;
 
+    const SAMPLE: &str = "MemTotal: 1048576 kB\nMemAvailable: 262144 kB\nSwapTotal: 524288 kB\nSwapFree: 131072 kB\n";
+
+    fn assert_invalid(input: &str, expected_message: &str) {
+        let Err(error) = memory_usage(input) else {
+            panic!("expected invalid meminfo: {input}");
+        };
+        assert!(matches!(error, RaminfoError::InvalidData(_)));
+        assert!(error.to_string().contains(expected_message));
+    }
+
     #[test]
     fn reads_usage_and_rejects_inconsistent_values() {
-        let sample = "MemTotal: 1048576 kB\nMemAvailable: 262144 kB\nSwapTotal: 524288 kB\nSwapFree: 131072 kB\n";
-        let usage = memory_usage(sample).unwrap();
+        let usage = memory_usage(SAMPLE).unwrap();
         assert_eq!(usage.total_bytes, 1024 * 1024 * 1024);
         assert_eq!(usage.used_estimated_bytes, 768 * 1024 * 1024);
         assert_eq!(usage.swap_used_bytes, 384 * 1024 * 1024);
-        assert!(
-            memory_usage(&sample.replace("MemAvailable: 262144", "MemAvailable: 2097152")).is_err()
+        assert_invalid(
+            &SAMPLE.replace("MemAvailable: 262144", "MemAvailable: 2097152"),
+            "MemAvailable supera MemTotal",
         );
-        assert!(memory_usage(&sample.replace("SwapFree: 131072", "SwapFree: 1048576")).is_err());
-        assert!(system_memory_bytes("MemFree: 123 kB").is_err());
+        assert_invalid(
+            &SAMPLE.replace("SwapFree: 131072", "SwapFree: 1048576"),
+            "SwapFree supera SwapTotal",
+        );
+        assert!(matches!(
+            system_memory_bytes("MemFree: 123 kB"),
+            Err(RaminfoError::InvalidData(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_incorrect_units_and_invalid_amounts() {
+        let cases = [
+            ("MemTotal: 1048576\n", "no está expresado en kB"),
+            ("MemTotal: 1048576 MB\n", "no está expresado en kB"),
+            ("MemTotal: -1 kB\n", "no contiene una cantidad válida"),
+            ("MemTotal: muchos kB\n", "no contiene una cantidad válida"),
+        ];
+        for (replacement, message) in cases {
+            let input = SAMPLE.replacen("MemTotal: 1048576 kB\n", replacement, 1);
+            assert_invalid(&input, message);
+        }
+    }
+
+    #[test]
+    fn reports_each_required_field_when_missing() {
+        for key in ["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"] {
+            let prefix = format!("{key}:");
+            let input = SAMPLE
+                .lines()
+                .filter(|line| !line.starts_with(&prefix))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_invalid(&input, &format!("{key} no aparece"));
+        }
+    }
+
+    #[test]
+    fn rejects_kib_to_bytes_overflow() {
+        let input = SAMPLE.replacen(
+            "MemTotal: 1048576",
+            "MemTotal: 18446744073709551615",
+            1,
+        );
+        assert_invalid(&input, "MemTotal excede el rango admitido");
+    }
+
+    #[test]
+    fn duplicate_fields_use_the_first_value() {
+        let input = SAMPLE.replace(
+            "MemTotal: 1048576 kB",
+            "MemTotal: 1048576 kB\nMemTotal: 1 kB",
+        );
+        let usage = memory_usage(&input).unwrap();
+        assert_eq!(usage.total_bytes, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn accepts_zero_values_and_exactly_zero_usage() {
+        let zero = memory_usage(
+            "MemTotal: 0 kB\nMemAvailable: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+        )
+        .unwrap();
+        assert_eq!(zero.total_bytes, 0);
+        assert_eq!(zero.used_estimated_bytes, 0);
+        assert_eq!(zero.swap_used_bytes, 0);
+
+        let no_usage = memory_usage(
+            "MemTotal: 1024 kB\nMemAvailable: 1024 kB\nSwapTotal: 2048 kB\nSwapFree: 2048 kB\n",
+        )
+        .unwrap();
+        assert_eq!(no_usage.used_estimated_bytes, 0);
+        assert_eq!(no_usage.swap_used_bytes, 0);
     }
 }
