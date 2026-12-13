@@ -111,49 +111,85 @@ pub fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
     })
 }
 
-pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
+struct Structure<'a> {
+    kind: u8,
+    handle: u16,
+    formatted: &'a [u8],
+    strings: &'a [u8],
+}
+
+fn read_structure(table: &[u8], offset: usize) -> Result<(Structure<'_>, usize)> {
+    let header = table.get(offset..offset + 4).ok_or_else(invalid_table)?;
+    let length = read_structure_length(header)?;
+    if length < 4 {
+        return Err(invalid_table());
+    }
+    let formatted_end = offset.checked_add(length).ok_or_else(invalid_table)?;
+    let formatted = table.get(offset..formatted_end).ok_or_else(invalid_table)?;
+    let strings_end = table[formatted_end..]
+        .windows(2)
+        .position(|pair| pair == [0, 0])
+        .map(|position| formatted_end + position)
+        .ok_or_else(invalid_table)?;
+    let structure = Structure {
+        kind: header[0],
+        handle: read_u16(header, 2).ok_or_else(invalid_table)?,
+        formatted,
+        strings: &table[formatted_end..strings_end],
+    };
+    Ok((structure, strings_end + 2))
+}
+
+fn structures(table: &[u8]) -> impl Iterator<Item = Result<Structure<'_>>> {
     let mut offset = 0;
+    let mut finished = false;
+    std::iter::from_fn(move || {
+        if finished || offset >= table.len() {
+            return None;
+        }
+        match read_structure(table, offset) {
+            Ok((structure, next_offset)) => {
+                offset = next_offset;
+                if structure.kind == SmbiosType::END_OF_TABLE.0 {
+                    finished = true;
+                }
+                Some(Ok(structure))
+            }
+            Err(error) => {
+                finished = true;
+                Some(Err(error))
+            }
+        }
+    })
+}
+
+pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
     let mut system_arrays = HashSet::new();
     let mut devices = Vec::new();
 
-    while offset < table.len() {
-        let header = table.get(offset..offset + 4).ok_or_else(invalid_table)?;
-        let length = read_structure_length(header)?;
-        if length < 4 {
-            return Err(invalid_table());
-        }
-        let formatted_end = offset.checked_add(length).ok_or_else(invalid_table)?;
-        let formatted = table.get(offset..formatted_end).ok_or_else(invalid_table)?;
-        let strings_end = table[formatted_end..]
-            .windows(2)
-            .position(|pair| pair == [0, 0])
-            .map(|position| formatted_end + position)
-            .ok_or_else(invalid_table)?;
-
-        if header[0] == SmbiosType::MEMORY_ARRAY.0 {
-            if formatted.len() < MIN_MEMORY_ARRAY_LENGTH {
+    for structure in structures(table) {
+        let structure = structure?;
+        if structure.kind == SmbiosType::MEMORY_ARRAY.0 {
+            if structure.formatted.len() < MIN_MEMORY_ARRAY_LENGTH {
                 return Err(invalid_table());
             }
-            if formatted[OFFSET_MEMORY_ARRAY_USE] == MemoryArrayUse::SYSTEM_MEMORY.0 {
-                system_arrays.insert(read_u16(formatted, 2).ok_or_else(invalid_table)?);
+            if structure.formatted[OFFSET_MEMORY_ARRAY_USE] == MemoryArrayUse::SYSTEM_MEMORY.0 {
+                system_arrays.insert(structure.handle);
             }
-        } else if header[0] == SmbiosType::MEMORY_DEVICE.0 {
-            if formatted.len() < MIN_MEMORY_DEVICE_LENGTH {
+        } else if structure.kind == SmbiosType::MEMORY_DEVICE.0 {
+            if structure.formatted.len() < MIN_MEMORY_DEVICE_LENGTH {
                 return Err(invalid_table());
             }
-            if formatted.len() > OFFSET_MEMORY_DEVICE_TYPE
-                && formatted[OFFSET_MEMORY_DEVICE_TYPE] != LOGICAL_MEMORY_TYPE
+            if structure.formatted.len() > OFFSET_MEMORY_DEVICE_TYPE
+                && structure.formatted[OFFSET_MEMORY_DEVICE_TYPE] != LOGICAL_MEMORY_TYPE
             {
-                let strings = &table[formatted_end..strings_end];
-                let array_handle = read_u16(formatted, OFFSET_MEMORY_DEVICE_ARRAY_HANDLE)
-                    .ok_or_else(invalid_table)?;
-                devices.push((array_handle, formatted, strings));
+                let array_handle = read_u16(
+                    structure.formatted,
+                    OFFSET_MEMORY_DEVICE_ARRAY_HANDLE,
+                )
+                .ok_or_else(invalid_table)?;
+                devices.push((array_handle, structure.formatted, structure.strings));
             }
-        }
-
-        offset = strings_end + 2;
-        if header[0] == SmbiosType::END_OF_TABLE.0 {
-            break;
         }
     }
 

@@ -63,23 +63,25 @@ fn select_modules<'a>(
     options: &Options,
 ) -> Result<Vec<&'a MemoryDevice>> {
     if let Some(slot) = options.slot.as_deref() {
-        let matching: Vec<&MemoryDevice> = modules
-            .iter()
-            .filter(|module| {
-                module
-                    .locator()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(slot))
-            })
-            .collect();
-        if matching.is_empty() {
+        let mut slot_found = false;
+        let mut selected = Vec::new();
+        for module in modules {
+            let matches = module
+                .locator()
+                .is_some_and(|name| name.eq_ignore_ascii_case(slot));
+            if !matches {
+                continue;
+            }
+            slot_found = true;
+            if options.all || module.installed() {
+                selected.push(module);
+            }
+        }
+        if !slot_found {
             return Err(RaminfoError::NotFound(format!(
                 "no existe la ranura '{slot}' en SMBIOS"
             )));
         }
-        let selected: Vec<&MemoryDevice> = matching
-            .into_iter()
-            .filter(|module| options.all || module.installed())
-            .collect();
         if selected.is_empty() {
             return Err(RaminfoError::NotFound(format!(
                 "la ranura '{slot}' está vacía; usa --all para verla"
