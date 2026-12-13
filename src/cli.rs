@@ -1,3 +1,4 @@
+#[derive(Default)]
 pub struct Options {
     pub json: bool,
     pub slot: Option<String>,
@@ -11,13 +12,15 @@ pub enum Command {
 }
 
 impl Options {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.usage && (self.slot.is_some() || self.all) {
+            return Err("--usage no se combina con --slot ni --all".to_owned());
+        }
+        Ok(())
+    }
+
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
-        let mut options = Self {
-            json: false,
-            slot: None,
-            all: false,
-            usage: false,
-        };
+        let mut options = Self::default();
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -43,9 +46,7 @@ impl Options {
                 }
             }
         }
-        if options.usage && (options.slot.is_some() || options.all) {
-            return Err("--usage no se combina con --slot ni --all".to_owned());
-        }
+        options.validate()?;
         Ok(Command::Run(options))
     }
 }

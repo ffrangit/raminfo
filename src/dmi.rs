@@ -92,16 +92,22 @@ impl Serialize for MemoryDevice {
 }
 
 pub fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|error| match error.kind() {
-        io::ErrorKind::PermissionDenied => RaminfoError::PermissionDenied(format!(
-            "no se puede leer {}: faltan permisos. Vuelve a ejecutar este programa con sudo",
-            path.display()
-        )),
-        io::ErrorKind::NotFound => RaminfoError::NotFound(format!(
-            "no existe {}. Este sistema no expone la tabla SMBIOS mediante Linux",
-            path.display()
-        )),
-        _ => RaminfoError::from(error),
+    fs::read(path).map_err(|source| {
+        let context = match source.kind() {
+            io::ErrorKind::PermissionDenied => format!(
+                "no se puede leer {}: faltan permisos. Vuelve a ejecutar este programa con sudo",
+                path.display()
+            ),
+            io::ErrorKind::NotFound => format!(
+                "no existe {}. Este sistema no expone la tabla SMBIOS mediante Linux",
+                path.display()
+            ),
+            _ => format!("no se puede leer {}", path.display()),
+        };
+        RaminfoError::Io {
+            context: Some(context),
+            source,
+        }
     })
 }
 
@@ -413,7 +419,7 @@ mod tests {
         );
         assert_eq!(known_width(Some(UNKNOWN_WIDTH)), None);
         assert_eq!(known_voltage(Some(UNKNOWN_VOLTAGE)), None);
-        assert_eq!(form_factor_name(FormFactor::NONE.0), None);
+        assert_eq!(form_factor_name(FormFactor::UNKNOWN.0), None);
     }
 
     #[test]
@@ -510,6 +516,20 @@ mod tests {
             ));
         }
         assert_eq!(read_structure_length(&[17, 255, 0, 0]).unwrap(), 255);
+    }
+
+    #[test]
+    fn missing_dmi_table_preserves_io_source() {
+        let error = read_dmi_table(Path::new("/no-existe/raminfo/dmi-table")).unwrap_err();
+        let RaminfoError::Io {
+            context: Some(context),
+            source,
+        } = error
+        else {
+            panic!("expected contextual I/O error");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::NotFound);
+        assert!(context.contains("no existe"));
     }
 
     #[test]
