@@ -404,8 +404,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_truncated_dmi_and_reads_extended_speed() {
-        assert!(memory_devices(&[17, 0x1b, 0, 0]).is_err());
+    fn truncated_memory_device_returns_invalid_data() {
+        assert!(matches!(
+            memory_devices(&[17, 0x1b, 0, 0]),
+            Err(RaminfoError::InvalidData(_))
+        ));
+    }
+
+    #[test]
+    fn reads_extended_configured_speed_and_filters_unknown_values() {
         let mut data = vec![0; 0x5c];
         data[OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED..OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED + 2]
             .copy_from_slice(&0xffffu16.to_le_bytes());
@@ -448,13 +455,39 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].slot_index(), 1);
         assert_eq!(devices[0].locator(), Some("DIMM_A1"));
+    }
 
-        let mut video_only = memory_array(2, 4);
+    #[test]
+    fn devices_without_system_memory_array_return_not_found() {
+        let mut table = memory_array(2, 4);
         let mut video_device = vec![0; MIN_MEMORY_DEVICE_LENGTH];
         video_device[4..6].copy_from_slice(&2u16.to_le_bytes());
-        video_only.extend(dmi_record(SmbiosType::MEMORY_DEVICE.0, video_device, &[]));
-        assert!(memory_devices(&video_only).is_err());
-        assert!(memory_devices(&dmi_record(SmbiosType::MEMORY_ARRAY.0, vec![0; 6], &[])).is_err());
+        table.extend(dmi_record(SmbiosType::MEMORY_DEVICE.0, video_device, &[]));
+        table.extend(dmi_record(
+            SmbiosType::END_OF_TABLE.0,
+            vec![0; 4],
+            &[],
+        ));
+
+        assert!(matches!(
+            memory_devices(&table),
+            Err(RaminfoError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn short_memory_array_returns_invalid_data() {
+        let mut table = dmi_record(SmbiosType::MEMORY_ARRAY.0, vec![0; 6], &[]);
+        table.extend(dmi_record(
+            SmbiosType::END_OF_TABLE.0,
+            vec![0; 4],
+            &[],
+        ));
+
+        assert!(matches!(
+            memory_devices(&table),
+            Err(RaminfoError::InvalidData(_))
+        ));
     }
 
     #[test]
@@ -533,20 +566,11 @@ mod tests {
     }
 
     #[test]
-    fn fuzz_empty_input() {
-        let _ = memory_devices(&[]);
-    }
-
-    #[test]
-    fn fuzz_minimal_valid() {
-        let data = vec![127, 4, 0, 0];
-        let _ = memory_devices(&data);
-    }
-
-    #[test]
-    fn fuzz_truncated() {
-        let data = vec![17, 0x1b, 0, 0];
-        let _ = memory_devices(&data);
+    fn end_of_table_without_double_nul_returns_invalid_data() {
+        assert!(matches!(
+            memory_devices(&[127, 4, 0, 0]),
+            Err(RaminfoError::InvalidData(_))
+        ));
     }
 
     #[test]
