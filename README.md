@@ -17,6 +17,18 @@ La salida de texto escapa caracteres de control en strings del firmware. La sali
 - Rust con soporte para la edición 2024 y Cargo para compilar.
 - Permisos para leer la tabla SMBIOS. Muchos sistemas requieren `sudo`; `--usage` y `--help` no leen esa tabla.
 
+## Instalación con `install.sh`
+
+Requiere Linux, Bash, Rust con soporte para la edición 2024 y Cargo. El script no instala Rust automáticamente. Compila con el usuario normal y utiliza `sudo` únicamente si necesita permisos para escribir en `/usr/local/bin`.
+
+```sh
+git clone https://github.com/ffrangit/raminfo.git
+cd raminfo
+./install.sh
+```
+
+El binario queda instalado en `/usr/local/bin/raminfo`. Para actualizar la instalación después de actualizar o modificar el código, vuelve a ejecutar `./install.sh` para recompilarlo e instalarlo nuevamente.
+
 ## Clonar y compilar
 
 ```sh
@@ -111,3 +123,17 @@ La salida JSON usa estructuras tipadas:
 - **Ranura vacía**: solo slot_index, slot, bank
 
 Esto evita `null` innecesarios y hace la salida JSON más limpia y predecible.
+
+## Precisiones sobre la implementación
+
+La lista de la sección «Qué muestra» es orientativa. El código también reconoce HBM, HBM2, HBM3, MRDIMM y LPDDR6. Actualmente no incluye identificadores específicos para LPDDR5X ni LPCAMM; los códigos no reconocidos se muestran como «no informado» en texto y `null` en JSON.
+
+Si falla la escritura en la salida estándar, `raminfo` informa el error por la salida de error y termina con código 1. Si el receptor cierra una tubería (`BrokenPipe`), el programa termina normalmente. Un fallo al escribir el propio mensaje de error tampoco provoca un pánico.
+
+## Sobre el desarrollo
+
+`raminfo` fue desarrollado con asistencia intensiva de modelos de lenguaje (LLM), utilizados principalmente para generar código, explorar implementaciones, depurar y resolver problemas técnicos.
+
+Mi rol estuvo centrado en la arquitectura del proyecto, la definición de requisitos, las decisiones de diseño y la dirección del desarrollo, utilizando estas herramientas como parte del proceso de implementación.
+
+No pretendo presentar el código como si hubiera sido escrito íntegramente a mano. Prefiero ser transparente respecto a cómo se construyó y compartir el resultado por lo que es: una herramienta que quise desarrollar, diseñé y llevé adelante con ayuda de IA.
