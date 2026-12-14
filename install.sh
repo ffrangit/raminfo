@@ -9,7 +9,8 @@ set -euo pipefail
 
 PROJECT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BINARY="$PROJECT_DIR/target/release/raminfo"
-INSTALL_DIR="/usr/local/bin"
+INSTALL_PARENT="/usr/local"
+INSTALL_DIR="$INSTALL_PARENT/bin"
 DESTINATION="$INSTALL_DIR/raminfo"
 TEMP_BINARY=""
 RUSTUP_INSTALLER=""
@@ -41,7 +42,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 missing_tools=0
-for tool in uname dirname mktemp install mv rm; do
+for tool in uname dirname mktemp install mv rm mkdir; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'Error: no se encontró la herramienta necesaria %s.\n' "$tool" >&2
         missing_tools=1
@@ -50,6 +51,11 @@ done
 if (( missing_tools )); then
     printf 'Instala las utilidades básicas del sistema y vuelve a ejecutar el instalador.\n' >&2
     exit 1
+fi
+
+mv_supports_t=0
+if [[ "$(mv --help 2>&1 || true)" == *"--no-target-directory"* ]]; then
+    mv_supports_t=1
 fi
 
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -63,8 +69,27 @@ if (( EUID == 0 )); then
     exit 1
 fi
 
-if [[ ! -d "$INSTALL_DIR" ]]; then
-    printf 'Error: el directorio de instalación %s no existe.\n' "$INSTALL_DIR" >&2
+if [[ ! -e "$INSTALL_DIR" ]]; then
+    if [[ ! -d "$INSTALL_PARENT" ]]; then
+        printf 'Error: no existe el directorio padre %s; no se creará ninguna otra ruta.\n' "$INSTALL_PARENT" >&2
+        exit 1
+    fi
+
+    if [[ ! -w "$INSTALL_PARENT" || ! -x "$INSTALL_PARENT" ]]; then
+        if ! command -v sudo >/dev/null 2>&1; then
+            printf 'Error: se necesita crear %s, pero no tienes permisos y sudo no está disponible.\n' "$INSTALL_DIR" >&2
+            exit 1
+        fi
+        use_sudo=1
+    fi
+
+    printf 'Creando el directorio de instalación %s...\n' "$INSTALL_DIR"
+    if ! run_privileged mkdir -- "$INSTALL_DIR"; then
+        printf 'Error: no se pudo crear el directorio de instalación %s.\n' "$INSTALL_DIR" >&2
+        exit 1
+    fi
+elif [[ ! -d "$INSTALL_DIR" ]]; then
+    printf 'Error: %s existe y no es un directorio.\n' "$INSTALL_DIR" >&2
     exit 1
 fi
 
@@ -163,6 +188,7 @@ if ! activate_rust; then
             printf 'Error: rustup no pudo instalar el toolchain estable. Comprueba tu conexión y vuelve a intentarlo.\n' >&2
             exit 1
         fi
+        # Activa stable solo en este proceso y conserva el toolchain predeterminado del usuario.
         export RUSTUP_TOOLCHAIN=stable
     else
         if ! command -v curl >/dev/null 2>&1; then
@@ -241,7 +267,20 @@ if [[ ! -f "$TEMP_BINARY" || ! -x "$TEMP_BINARY" ]]; then
     exit 1
 fi
 
-if ! run_privileged mv -fT -- "$TEMP_BINARY" "$DESTINATION"; then
+replace_binary() {
+    if (( mv_supports_t )); then
+        run_privileged mv -fT -- "$TEMP_BINARY" "$DESTINATION"
+        return
+    fi
+
+    if [[ -d "$DESTINATION" ]]; then
+        printf 'Error: el destino %s se convirtió en un directorio; no se reemplazará.\n' "$DESTINATION" >&2
+        return 1
+    fi
+    run_privileged mv -f -- "$TEMP_BINARY" "$DESTINATION"
+}
+
+if ! replace_binary; then
     printf 'Error: no se pudo completar la instalación. La versión anterior permanece intacta.\n' >&2
     exit 1
 fi

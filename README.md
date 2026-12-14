@@ -1,136 +1,471 @@
-# raminfo
+# 🧠 raminfo
 
-`raminfo` es una herramienta de línea de comandos para inspeccionar la RAM en Linux. Lee los detalles de los módulos de memoria desde la tabla SMBIOS expuesta por el kernel y el uso actual de memoria desde `/proc/meminfo`. No requiere `dmidecode` ni ejecuta otros programas para obtener esta información.
+> **Información de la memoria RAM en Linux, sin intermediarios.**
+>
+> Inventario de módulos mediante SMBIOS y uso actual de RAM y swap mediante `/proc/meminfo`.
 
-## Qué muestra
+`raminfo` es una herramienta de línea de comandos escrita en **Rust** que permite consultar qué memoria tiene instalada un sistema Linux y cómo está siendo utilizada. Lee directamente los datos expuestos por el kernel: no ejecuta `dmidecode`, no depende de herramientas externas para obtener la información y no modifica el sistema.
 
-- Memoria total visible para Linux, mostrada en unidades binarias adecuadas (KiB, MiB, GiB, TiB, PiB).
-- Para cada dispositivo en un array de memoria del sistema SMBIOS: posición de ranura o placa, banco, tipo (DDR/DDR2/DDR3/DDR4/DDR5/LPDDR4/LPDDR5/LPDDR5X), factor de forma (DIMM, SODIMM, CAMM, CUDIMM, CSODIMM, LPCAMM, etc.), fabricante, modelo, número de serie, capacidad, ranks, anchos de datos y total, velocidades y voltajes reportados por el firmware.
-- Ranuras vacías con `--all` y uso actual de RAM y swap con `--usage`.
+---
 
-Los detalles de los módulos dependen de lo que reporte el firmware. Cuando un valor falta, `raminfo` indica que no está disponible. La memoria visible para Linux puede ser menor que la capacidad instalada. Una diferencia entre ancho total y ancho de datos por sí sola no prueba que ECC esté habilitado.
-La salida de texto escapa caracteres de control en strings del firmware. La salida JSON preserva esos caracteres usando escapes JSON estándar.
+## ✨ Qué permite hacer
 
-## Requisitos
+- Mostrar la memoria total visible para Linux.
+- Enumerar los módulos de memoria informados por SMBIOS.
+- Consultar ranuras concretas e incluir ranuras vacías.
+- Mostrar fabricante, modelo, número de serie, tipo y factor de forma.
+- Consultar capacidad, ranks, anchos de datos y anchos totales.
+- Mostrar velocidades y voltajes reportados por el firmware.
+- Medir una instantánea del uso de RAM y swap.
+- Obtener la salida en texto legible o en JSON para automatización.
+- Funcionar como ejecutable y como biblioteca Rust.
 
-- Linux con `/sys/firmware/dmi/tables/DMI` disponible.
-- Rust con soporte para la edición 2024 y Cargo para compilar.
-- Permisos para leer la tabla SMBIOS. Muchos sistemas requieren `sudo`; `--usage` y `--help` no leen esa tabla.
+> [!IMPORTANT]
+> `raminfo` muestra una **instantánea** al ejecutarse. No es un monitor en tiempo real, no modifica la configuración de memoria y no instala controladores.
 
-## Instalación con `install.sh`
+---
 
-Requiere Linux, Bash, Rust con soporte para la edición 2024 y Cargo. El script no instala Rust automáticamente. Compila con el usuario normal y utiliza `sudo` únicamente si necesita permisos para escribir en `/usr/local/bin`.
+## 🔍 Cómo funciona
 
-```sh
+El programa utiliza dos fuentes de información independientes:
+
+| Fuente | Ruta | Información obtenida |
+|---|---|---|
+| Tabla SMBIOS/DMI | `/sys/firmware/dmi/tables/DMI` | Módulos, ranuras, capacidades y características físicas |
+| Información de memoria del kernel | `/proc/meminfo` | RAM visible, disponible y uso de swap |
+
+Durante un inventario, el flujo es el siguiente:
+
+```text
+Argumentos
+    │
+    ▼
+Análisis de opciones
+    │
+    ▼
+Lectura de SMBIOS ────────► Lectura de /proc/meminfo
+    │                              │
+    ▼                              ▼
+Estructuras tipo 16 y 17       MemTotal
+    │
+    ▼
+Dispositivos de memoria del sistema
+    │
+    ▼
+Filtrado por ranura y estado
+    │
+    ▼
+Salida en texto o JSON
+```
+
+El parser recorre las estructuras binarias SMBIOS y localiza:
+
+- **Tipo 16 — Physical Memory Array:** identifica los arrays destinados a memoria del sistema.
+- **Tipo 17 — Memory Device:** describe los módulos y ranuras asociados a esos arrays.
+
+La asociación se realiza mediante los handles SMBIOS, sin depender de que el array aparezca antes que sus dispositivos. Los dispositivos lógicos no volátiles se excluyen del inventario físico.
+
+Para `--usage`, el programa no accede a SMBIOS. Calcula:
+
+```text
+RAM usada estimada = MemTotal - MemAvailable
+Swap usada         = SwapTotal - SwapFree
+```
+
+`MemAvailable` es una estimación proporcionada por el kernel; por eso la RAM usada también se presenta como estimada.
+
+---
+
+## 📋 Información del inventario
+
+Para cada módulo instalado, `raminfo` puede mostrar:
+
+| Categoría | Campos |
+|---|---|
+| Ubicación | Índice, ranura y banco |
+| Identificación | Fabricante, modelo y número de serie |
+| Memoria | Tipo, factor de forma y capacidad |
+| Organización | Ranks, ancho de datos y ancho total |
+| Operación | Velocidad máxima, velocidad configurada y voltajes |
+
+La implementación reconoce, entre otros, DDR, DDR2, DDR3, DDR4, DDR5, LPDDR, LPDDR2, LPDDR3, LPDDR4, LPDDR5, LPDDR6, HBM, HBM2, HBM3 y MRDIMM. También reconoce factores de forma como DIMM, SODIMM, CAMM, CUDIMM y CSODIMM, además de varios formatos anteriores.
+
+Los códigos que no tengan una correspondencia implementada se muestran como no informados. Actualmente no existen identificadores específicos para **LPDDR5X** ni **LPCAMM**.
+
+> [!NOTE]
+> La información depende del firmware. Un campo puede faltar, estar marcado como desconocido o contener datos incorrectos aunque la estructura SMBIOS sea válida.
+
+La memoria total visible para Linux puede ser menor que la capacidad física instalada. Además, una diferencia entre el ancho total y el ancho de datos **no demuestra por sí sola que ECC esté habilitado**.
+
+---
+
+## 🐧 Requisitos
+
+### Para ejecutar
+
+- Un sistema **Linux**.
+- Acceso a `/proc/meminfo`.
+- Para el inventario, acceso de lectura a `/sys/firmware/dmi/tables/DMI`.
+
+En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administrador. El programa no eleva privilegios por sí mismo.
+
+### Para compilar
+
+- **Rust y Cargo**, con soporte para la edición 2024 de Rust.
+- Las herramientas habituales de compilación requeridas por la toolchain.
+
+### Para el instalador
+
+- **Bash**.
+- Utilidades básicas del sistema: `uname`, `dirname`, `mktemp`, `install`, `mv`, `rm` y `mkdir`.
+- `curl` y conexión a Internet **únicamente si es necesario instalar Rust mediante rustup**.
+- `sudo` solo cuando el usuario no pueda escribir en las rutas de instalación.
+
+---
+
+## 🚀 Instalación recomendada
+
+El método más sencillo es utilizar `install.sh`:
+
+```bash
 git clone https://github.com/ffrangit/raminfo.git
 cd raminfo
 ./install.sh
 ```
 
-El binario queda instalado en `/usr/local/bin/raminfo`. Para actualizar la instalación después de actualizar o modificar el código, vuelve a ejecutar `./install.sh` para recompilarlo e instalarlo nuevamente.
+El instalador se encarga de todo el proceso:
 
-## Clonar y compilar
+1. Comprueba que el entorno sea Linux y que las herramientas necesarias estén disponibles.
+2. Busca Rust y Cargo en `PATH`, `$CARGO_HOME/bin` y `$HOME/.cargo/bin`.
+3. Si no encuentra una instalación utilizable, solicita confirmación antes de usar rustup.
+4. Reutiliza una instalación existente de rustup siempre que sea posible.
+5. Compila `raminfo` en modo release con el usuario normal.
+6. Instala el binario en `/usr/local/bin/raminfo`.
+7. Comprueba que el archivo instalado exista y sea ejecutable.
 
-```sh
+Al finalizar:
+
+```bash
+raminfo --help
+raminfo --usage
+```
+
+### Instalación de Rust mediante rustup
+
+Si Rust o Cargo no están disponibles, el script ofrece instalarlos mediante el instalador oficial de rustup. Esta operación:
+
+- Requiere confirmación explícita.
+- Utiliza HTTPS y el origen oficial `https://sh.rustup.rs`.
+- Instala el toolchain stable con el perfil mínimo.
+- No se ejecuta como root.
+- No modifica la configuración del shell gracias a `--no-modify-path`.
+- Activa el entorno únicamente para el proceso de instalación.
+
+Si rustup ya existe pero no hay un toolchain utilizable, se instala o activa stable para esa ejecución mediante `RUSTUP_TOOLCHAIN`, **sin sustituir el toolchain predeterminado del usuario**.
+
+### Privilegios y seguridad del instalador
+
+- Debe ejecutarse como usuario normal: **no debe invocarse con `sudo ./install.sh`**.
+- La compilación y la instalación de Rust nunca se realizan mediante `sudo`.
+- `sudo` se reserva para crear `/usr/local/bin` si fuera necesario y para preparar y sustituir el binario.
+- La actualización se prepara primero en un archivo temporal del mismo directorio y se completa mediante un renombrado.
+- Los temporales se eliminan al terminar, cancelar o producirse un error.
+- No se sobrescriben enlaces simbólicos ni destinos que no sean archivos regulares.
+- No se descargan releases ni se actualiza `raminfo` automáticamente.
+
+### Actualizar una instalación
+
+Después de actualizar o modificar el código, vuelve a compilar e instalar:
+
+```bash
+cd raminfo
+git pull
+./install.sh
+```
+
+`git pull` solo es necesario cuando quieras incorporar cambios del repositorio remoto. Si ya has actualizado el código por otro medio, basta con volver a ejecutar `./install.sh`.
+
+---
+
+## 🛠️ Instalación y ejecución alternativas
+
+### Compilar y ejecutar sin instalar
+
+```bash
 git clone https://github.com/ffrangit/raminfo.git
 cd raminfo
 cargo build --release
 ```
 
-La compilación crea `target/release/raminfo`.
+El ejecutable queda en `target/release/raminfo`:
 
-## Opción 1: ejecutar desde el repositorio
-
-```sh
+```bash
+./target/release/raminfo --usage
 sudo ./target/release/raminfo
 sudo ./target/release/raminfo --json
 ```
 
-`sudo` otorga acceso a la tabla SMBIOS cuando Linux lo restringe. `./target/release/raminfo` es la ruta al programa compilado dentro del repositorio. Ejecuta estos comandos desde el directorio `raminfo`.
+La compilación se realiza siempre con el usuario normal. Solo la lectura del inventario puede requerir `sudo`.
 
-## Opción 2: instalar el comando `raminfo`
+### Compilar e instalar manualmente
 
-Tras compilar, copia el ejecutable a `/usr/local/bin`:
-
-```sh
+```bash
+cargo build --release
 sudo install -m 755 target/release/raminfo /usr/local/bin/raminfo
 ```
 
-`install` copia el archivo y lo hace ejecutable (`755`). Luego puedes ejecutarlo desde cualquier directorio:
+Después podrás ejecutar:
 
-```sh
-sudo raminfo
-sudo raminfo --json
-raminfo --usage
-raminfo --usage --json
-```
-
-Tras modificar el código, ejecuta `cargo build --release` y el comando `sudo install ...` de nuevo para actualizar la copia instalada. Si `sudo` no encuentra `raminfo` por nombre, usa `sudo /usr/local/bin/raminfo`.
-
-## Opciones
-
-| Opción | Descripción |
-| --- | --- |
-| `--json` | Muestra la salida como JSON. Capacidades y uso en bytes, velocidades en MT/s, anchos en bits, voltajes en mV. Valores ausentes son `null`. |
-| `--slot NOMBRE` | Muestra ranuras que coinciden con su nombre SMBIOS, ignorando mayúsculas ASCII. Nombres con espacios entre comillas: `--slot "Slot A"`. Si el firmware repite un nombre, se muestran todas las coincidencias. |
-| `--all` | Incluye ranuras vacías. Combinable con `--slot` y `--json`. |
-| `--usage` | Muestra RAM total, disponible, usada (estimada), y swap total, libre, usado. Solo lee `/proc/meminfo`, no requiere `sudo`. Combinable con `--json`, **no** con `--slot` ni `--all`. |
-| `-h, --help` | Muestra esta ayuda sin requerir `sudo`. |
-
-Ejemplos con el comando instalado:
-
-```sh
-sudo raminfo --slot "Slot A"
-sudo raminfo --all
-sudo raminfo --all --json
-raminfo --usage
-raminfo --usage --json
+```bash
 raminfo --help
+raminfo --usage
+sudo raminfo
 ```
 
-La RAM usada se estima como `MemTotal - MemAvailable`; `MemAvailable` es una estimación del kernel. El programa no eleva privilegios por sí mismo: si el acceso es denegado, pide ejecutarlo de nuevo con `sudo`.
+Si `/usr/local/bin` no está incluido en `PATH`, utiliza la ruta completa `/usr/local/bin/raminfo`.
 
-## Verificación
+---
 
-```sh
+## ⌨️ Opciones de la línea de comandos
+
+| Opción | Descripción | Combinaciones |
+|---|---|---|
+| `--json` | Produce JSON con valores en unidades explícitas | Compatible con inventario y `--usage` |
+| `--slot NOMBRE` | Selecciona ranuras cuyo nombre SMBIOS coincida exactamente, ignorando mayúsculas ASCII | Compatible con `--all` y `--json` |
+| `--all` | Incluye ranuras vacías | Compatible con `--slot` y `--json` |
+| `--usage` | Muestra uso de RAM y swap sin leer SMBIOS | Compatible con `--json`; incompatible con `--slot` y `--all` |
+| `-h`, `--help` | Muestra la ayuda | No requiere acceso a SMBIOS ni a `/proc/meminfo` |
+
+`--slot` solo puede indicarse una vez y requiere un nombre no vacío. Si el firmware repite el mismo nombre, se muestran todas las coincidencias. Para seleccionar una ranura vacía debes añadir `--all`.
+
+### Qué comandos necesitan `sudo`
+
+| Comando | Qué lee | ¿Normalmente necesita `sudo`? |
+|---|---|---|
+| `raminfo` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
+| `raminfo --json` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
+| `raminfo --all` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
+| `raminfo --slot NOMBRE` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
+| `raminfo --usage` | Solo `/proc/meminfo` | **No** |
+| `raminfo --usage --json` | Solo `/proc/meminfo` | **No** |
+| `raminfo --help` | Ninguna fuente del sistema | **No** |
+
+`--json`, `--slot` y `--all` no cambian los permisos necesarios: son modificadores del inventario. En equipos donde DMI sea legible por el usuario, `sudo` tampoco será necesario para esos comandos.
+
+### Ejemplos
+
+Inventario de módulos instalados:
+
+```bash
+sudo raminfo
+```
+
+Inventario completo, incluidas las ranuras vacías:
+
+```bash
+sudo raminfo --all
+```
+
+Buscar una ranura concreta:
+
+```bash
+sudo raminfo --slot "DIMM_A1"
+sudo raminfo --slot "Slot A" --json
+```
+
+Incluir una ranura aunque esté vacía:
+
+```bash
+sudo raminfo --slot "DIMM_B1" --all
+```
+
+Uso actual de memoria, sin privilegios:
+
+```bash
+raminfo --usage
+raminfo --usage --json
+```
+
+Combinación inválida:
+
+```bash
+raminfo --usage --all
+# Error: --usage no se combina con --slot ni --all
+```
+
+---
+
+## 📤 Formatos de salida
+
+### Texto
+
+La salida de texto presenta la información agrupada por ranura y utiliza unidades binarias:
+
+- `KiB`
+- `MiB`
+- `GiB`
+- `TiB`
+- `PiB`
+
+Los valores ausentes se indican como no informados. Las cadenas procedentes del firmware se escapan para evitar que caracteres de control modifiquen el estado de la terminal.
+
+### JSON
+
+En JSON:
+
+- Capacidades y memoria se expresan en **bytes**.
+- Velocidades se expresan en **MT/s**.
+- Anchos se expresan en **bits**.
+- Voltajes se expresan en **milivoltios**.
+- Los valores ausentes se representan como `null`.
+- Las cadenas se escapan siguiendo las reglas estándar de JSON.
+
+#### Inventario
+
+La raíz contiene `total_system_bytes` y `modules`.
+
+Un módulo instalado puede incluir:
+
+```text
+slot_index
+slot
+bank
+type
+form_factor
+manufacturer
+model
+serial_number
+capacity_bytes
+ranks
+data_width_bits
+total_width_bits
+max_speed_mt_s
+configured_speed_mt_s
+min_voltage_mv
+max_voltage_mv
+configured_voltage_mv
+```
+
+Una ranura vacía solo incluye:
+
+```text
+slot_index
+slot
+bank
+```
+
+Esto evita añadir campos irrelevantes y `null` innecesarios a las ranuras vacías.
+
+#### Uso de memoria
+
+La salida de `--usage --json` contiene:
+
+```text
+total_system_bytes
+available_bytes
+used_estimated_bytes
+swap_total_bytes
+swap_free_bytes
+swap_used_bytes
+```
+
+Si el receptor de una tubería cierra la salida, `raminfo` termina normalmente. Otros errores de escritura se informan de forma controlada en lugar de provocar un pánico.
+
+---
+
+## 🧱 Estructura del proyecto
+
+```text
+raminfo/
+├── Cargo.toml
+├── Cargo.lock
+├── README.md
+├── install.sh
+├── src/
+│   ├── main.rs
+│   ├── lib.rs
+│   ├── cli.rs
+│   ├── dmi.rs
+│   ├── dmi_constants.rs
+│   ├── meminfo.rs
+│   ├── output.rs
+│   └── errors.rs
+└── tests/
+    ├── integration.rs
+    └── fixtures/
+        ├── dmi_table.bin
+        ├── empty_system_array.bin
+        ├── meminfo.txt
+        ├── mixed_slots.bin
+        └── multi_array.bin
+```
+
+### Archivos principales
+
+| Archivo | Responsabilidad |
+|---|---|
+| `Cargo.toml` | Define el paquete, la edición de Rust, dependencias y pruebas |
+| `Cargo.lock` | Fija las versiones resueltas de las dependencias |
+| `install.sh` | Detecta el entorno, compila e instala el binario de forma segura |
+| `src/main.rs` | Punto de entrada, coordinación, selección de módulos y escritura de la salida |
+| `src/lib.rs` | Expone los módulos de la biblioteca `raminfo` |
+| `src/cli.rs` | Analiza y valida las opciones de la línea de comandos |
+| `src/dmi.rs` | Recorre SMBIOS y construye el modelo de módulos y ranuras |
+| `src/dmi_constants.rs` | Centraliza códigos, offsets, valores especiales y nombres SMBIOS |
+| `src/meminfo.rs` | Interpreta `/proc/meminfo` y calcula el uso de memoria |
+| `src/output.rs` | Genera los informes de texto y JSON |
+| `src/errors.rs` | Define `RaminfoError`, el tipo `Result` y los mensajes de error |
+| `tests/integration.rs` | Prueba el parser, los informes y el ejecutable completo |
+| `tests/fixtures/` | Contiene tablas DMI y contenido de meminfo usados en las pruebas |
+
+### Dependencias Rust
+
+| Dependencia | Uso |
+|---|---|
+| `serde` | Serialización de las estructuras de datos |
+| `serde_json` | Generación de la salida JSON |
+| `fastrand` | Mutaciones deterministas de tablas SMBIOS durante las pruebas; solo desarrollo |
+
+---
+
+## 🛡️ Robustez y límites
+
+- Los accesos a estructuras SMBIOS comprueban longitudes y terminadores antes de leer.
+- Los tamaños y velocidades extendidos tienen en cuenta sus marcadores y valores desconocidos.
+- Las conversiones de `/proc/meminfo` comprueban unidades, campos ausentes y desbordamientos.
+- Una tabla SMBIOS incompleta o dañada produce un error; no se intenta adivinar dónde continúa.
+- Un dato ausente no se sustituye por un valor inventado.
+- La salida de texto escapa caracteres de control del firmware.
+- El inventario depende de la calidad de la información proporcionada por el firmware.
+- Solo se admite Linux, porque tanto SMBIOS como meminfo se obtienen mediante rutas específicas de ese sistema.
+
+---
+
+## ✅ Desarrollo y verificación
+
+Compilar en modo desarrollo:
+
+```bash
+cargo build
+```
+
+Ejecutar todas las pruebas:
+
+```bash
 cargo test
+```
+
+Ejecutar Clippy tratando las advertencias como errores:
+
+```bash
 cargo clippy --all-targets -- -D warnings
 ```
 
-## Estructura del proyecto
+Las pruebas incluyen casos unitarios, integración con fixtures SMBIOS, validación del ejecutable y mutaciones de tablas para comprobar que entradas dañadas no provoquen pánicos.
 
-```
-src/
-├── main.rs           # Punto de entrada, wiring de args → casos de uso → salida
-├── lib.rs            # Re-export público de la librería
-├── cli.rs            # Parseo de argumentos (--json, --slot, --all, --usage, --help)
-├── dmi.rs            # Parser SMBIOS: recorre tabla binaria, extrae type 16/17
-├── dmi_constants.rs  # Constantes SMBIOS centralizadas (offsets, códigos, lookups)
-├── meminfo.rs        # Parser /proc/meminfo → MemoryUsage
-├── output.rs         # Formateo texto/JSON con serde_json
-└── errors.rs         # Tipos de error propios (RaminfoError, Result<T>)
+---
 
-tests/
-├── integration.rs    # Tests de integración con fixtures SMBIOS reales
-└── fixtures/         # Tablas DMI binarias y meminfo de prueba
-```
-
-## Tipos de datos (JSON)
-
-La salida JSON usa estructuras tipadas:
-
-- **Módulo instalado**: todos los campos (slot_index, slot, bank, type, form_factor, manufacturer, model, serial_number, capacity_bytes, ranks, data_width_bits, total_width_bits, max_speed_mt_s, configured_speed_mt_s, min_voltage_mv, max_voltage_mv, configured_voltage_mv)
-- **Ranura vacía**: solo slot_index, slot, bank
-
-Esto evita `null` innecesarios y hace la salida JSON más limpia y predecible.
-
-## Precisiones sobre la implementación
-
-La lista de la sección «Qué muestra» es orientativa. El código también reconoce HBM, HBM2, HBM3, MRDIMM y LPDDR6. Actualmente no incluye identificadores específicos para LPDDR5X ni LPCAMM; los códigos no reconocidos se muestran como «no informado» en texto y `null` en JSON.
-
-Si falla la escritura en la salida estándar, `raminfo` informa el error por la salida de error y termina con código 1. Si el receptor cierra una tubería (`BrokenPipe`), el programa termina normalmente. Un fallo al escribir el propio mensaje de error tampoco provoca un pánico.
-
-## Sobre el desarrollo
+## 🤖 Sobre el desarrollo y el uso de IA
 
 `raminfo` fue desarrollado con asistencia intensiva de modelos de lenguaje (LLM), utilizados principalmente para generar código, explorar implementaciones, depurar y resolver problemas técnicos.
 
