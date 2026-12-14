@@ -1,5 +1,9 @@
 use raminfo::{cli, dmi, errors, meminfo, output};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 use cli::{Command, Options};
 use dmi::MemoryDevice;
@@ -9,7 +13,7 @@ const MEMINFO: &str = "/proc/meminfo";
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Error: {error}");
+        let _ = writeln!(io::stderr().lock(), "Error: {error}");
         std::process::exit(1);
     }
 }
@@ -25,8 +29,7 @@ fn run() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let options = match Options::parse(args).map_err(RaminfoError::InvalidInput)? {
         Command::Help => {
-            println!("{}", cli::HELP);
-            return Ok(());
+            return write_output(io::stdout().lock(), &format!("{}\n", cli::HELP));
         }
         Command::Run(options) => options,
     };
@@ -40,8 +43,7 @@ fn run() -> Result<()> {
         } else {
             output::usage_text_report(&usage)
         };
-        print!("{report}");
-        return Ok(());
+        return write_output(io::stdout().lock(), &report);
     }
 
     let table = dmi::read_dmi_table(Path::new(dmi::DMI_TABLE))?;
@@ -54,8 +56,22 @@ fn run() -> Result<()> {
     } else {
         output::text_report(total_bytes, &selected)
     };
-    print!("{report}");
-    Ok(())
+    write_output(io::stdout().lock(), &report)
+}
+
+fn write_output(mut output: impl Write, report: &str) -> Result<()> {
+    let result = output
+        .write_all(report.as_bytes())
+        .and_then(|()| output.flush());
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(source) => Err(RaminfoError::Io {
+            context: Some("no se puede escribir en la salida estándar".to_owned()),
+            source,
+        }),
+    }
 }
 
 fn select_modules<'a>(
@@ -106,6 +122,56 @@ fn select_modules<'a>(
 mod tests {
     use super::*;
     use crate::dmi::InstalledModule;
+
+    struct FailingWriter {
+        kind: io::ErrorKind,
+        fail_on_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            if self.fail_on_flush {
+                Ok(buffer.len())
+            } else {
+                Err(io::Error::new(self.kind, "fallo de escritura"))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_on_flush {
+                Err(io::Error::new(self.kind, "fallo al vaciar la salida"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn output_errors_are_controlled_and_broken_pipe_is_accepted() {
+        for fail_on_flush in [false, true] {
+            let error = write_output(
+                FailingWriter {
+                    kind: io::ErrorKind::Other,
+                    fail_on_flush,
+                },
+                "informe",
+            )
+            .unwrap_err();
+            assert!(matches!(&error, RaminfoError::Io { .. }));
+            assert!(error.to_string().contains("no se puede escribir"));
+
+            assert!(
+                write_output(
+                    FailingWriter {
+                        kind: io::ErrorKind::BrokenPipe,
+                        fail_on_flush,
+                    },
+                    "informe",
+                )
+                .is_ok()
+            );
+        }
+    }
 
     fn installed_device(name: &str) -> MemoryDevice {
         MemoryDevice::Installed(InstalledModule {
