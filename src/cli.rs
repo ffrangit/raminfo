@@ -1,3 +1,5 @@
+use crate::errors::escape_terminal_text;
+
 #[derive(Default)]
 pub struct Options {
     pub json: bool,
@@ -41,7 +43,8 @@ impl Options {
                 "--help" | "-h" => return Ok(Command::Help),
                 _ => {
                     return Err(format!(
-                        "opción desconocida: {arg}. Usa --help para ver las opciones"
+                        "opción desconocida: {}. Usa --help para ver las opciones",
+                        escape_terminal_text(&arg)
                     ));
                 }
             }

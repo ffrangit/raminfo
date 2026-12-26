@@ -1,6 +1,8 @@
 use raminfo::{dmi, dmi_constants::*, errors::RaminfoError, meminfo, output};
 use std::process::Command;
 
+const GIB: u64 = 1024 * 1024 * 1024;
+
 fn dmi_record(kind: u8, mut formatted: Vec<u8>, strings: &[&str]) -> Vec<u8> {
     formatted[0] = kind;
     formatted[1] = formatted.len() as u8;
@@ -64,8 +66,9 @@ fn non_system_memory_array_returns_not_found() {
 }
 
 #[test]
-fn real_dmi_fixture_preserves_module_order_types_and_indices() {
-    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
+fn dmi_fixture_preserves_module_order_types_and_indices() {
+    let devices =
+        dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse DMI fixture");
     assert_eq!(
         device_summary(&devices),
         vec![
@@ -81,13 +84,14 @@ fn real_dmi_fixture_preserves_module_order_types_and_indices() {
         dmi::MemoryDevice::Empty(_) => panic!("expected installed module"),
     };
     assert_eq!(installed.memory_type.as_deref(), Some("DDR5"));
-    assert!(installed.size_bytes.is_some());
+    assert_eq!(installed.size_bytes, Some(32 * GIB));
 }
 
 #[test]
-fn text_report_renders_real_dmi_fixture() {
-    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
-    let total_bytes = 8 * 1024 * 1024 * 1024;
+fn text_report_renders_dmi_fixture() {
+    let devices =
+        dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse DMI fixture");
+    let total_bytes = 8 * GIB;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let report = output::text_report(total_bytes, &refs);
 
@@ -99,7 +103,7 @@ fn text_report_renders_real_dmi_fixture() {
     assert!(report.contains("Fabricante: Micron"));
     assert!(report.contains("Modelo: MTC123"));
     assert!(report.contains("Número de serie: TEST-SERIAL"));
-    assert!(report.contains("Capacidad: 32.00 TiB"));
+    assert!(report.contains("Capacidad: 32.00 GiB"));
     assert!(report.contains("Ranks: 2"));
     assert!(report.contains("Ancho de datos: 64 bits"));
     assert!(report.contains("Ancho total: 72 bits"));
@@ -110,9 +114,10 @@ fn text_report_renders_real_dmi_fixture() {
 }
 
 #[test]
-fn json_report_renders_real_dmi_fixture() {
-    let devices = dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse real DMI table");
-    let total_bytes = 8 * 1024 * 1024 * 1024;
+fn json_report_renders_dmi_fixture() {
+    let devices =
+        dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse DMI fixture");
+    let total_bytes = 8 * GIB;
     let refs: Vec<&dmi::MemoryDevice> = devices.iter().collect();
     let json = output::json_report(total_bytes, &refs);
     let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON report");
@@ -128,7 +133,7 @@ fn json_report_renders_real_dmi_fixture() {
                 "manufacturer": "Micron",
                 "model": "MTC123",
                 "serial_number": "TEST-SERIAL",
-                "capacity_bytes": 35_184_372_088_832u64,
+                "capacity_bytes": 34_359_738_368u64,
                 "ranks": 2,
                 "data_width_bits": 64,
                 "total_width_bits": 72,
@@ -195,6 +200,11 @@ fn mixed_slots_preserve_order_and_exclude_devices_without_system_array() {
     assert_eq!(devices.iter().filter(|device| device.installed()).count(), 1);
     assert_eq!(devices.iter().filter(|device| !device.installed()).count(), 2);
     assert!(!devices.iter().any(|device| device.locator() == Some("Slot4")));
+
+    let dmi::MemoryDevice::Installed(module) = &devices[0] else {
+        panic!("expected installed module in Slot1");
+    };
+    assert_eq!(module.size_bytes, Some(16 * GIB));
 }
 
 #[test]
@@ -220,6 +230,16 @@ fn multiple_system_arrays_preserve_module_order_types_and_indices() {
     );
     assert_eq!(devices.iter().filter(|device| device.installed()).count(), 2);
     assert_eq!(devices.iter().filter(|device| !device.installed()).count(), 0);
+
+    let [
+        dmi::MemoryDevice::Installed(first),
+        dmi::MemoryDevice::Installed(second),
+    ] = devices.as_slice()
+    else {
+        panic!("expected two installed modules");
+    };
+    assert_eq!(first.size_bytes, Some(32 * GIB));
+    assert_eq!(second.size_bytes, Some(16 * GIB));
 }
 
 #[test]
@@ -251,6 +271,20 @@ fn executable_rejects_unknown_options_with_exit_code_one() {
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
     assert!(stderr.contains("Error: Entrada inválida: opción desconocida"));
     assert!(stderr.contains("--opcion-inexistente"));
+}
+
+#[test]
+fn executable_escapes_unknown_option_in_single_line_diagnostic() {
+    let output = Command::new(env!("CARGO_BIN_EXE_raminfo"))
+        .arg("--opción\ntexto\r\u{1b}")
+        .output()
+        .expect("run raminfo with invalid option");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(stderr.contains(r"--opción\ntexto\r\u{1b}"));
+    assert!(!stderr.contains('\u{1b}'));
 }
 
 #[test]

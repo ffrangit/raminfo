@@ -32,6 +32,7 @@ El programa utiliza dos fuentes de información independientes:
 | Fuente | Ruta | Información obtenida |
 |---|---|---|
 | Tabla SMBIOS/DMI | `/sys/firmware/dmi/tables/DMI` | Módulos, ranuras, capacidades y características físicas |
+| Punto de entrada SMBIOS | `/sys/firmware/dmi/tables/smbios_entry_point` | Longitud y, en el formato de 32 bits, número de estructuras |
 | Información de memoria del kernel | `/proc/meminfo` | RAM visible, disponible y uso de swap |
 
 Durante un inventario, el flujo es el siguiente:
@@ -105,7 +106,7 @@ La memoria total visible para Linux puede ser menor que la capacidad física ins
 
 - Un sistema **Linux**.
 - Acceso a `/proc/meminfo`.
-- Para el inventario, acceso de lectura a `/sys/firmware/dmi/tables/DMI`.
+- Para el inventario, acceso de lectura a `DMI` y `smbios_entry_point` en `/sys/firmware/dmi/tables/`.
 
 En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administrador. El programa no eleva privilegios por sí mismo.
 
@@ -118,6 +119,7 @@ En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administra
 
 - **Bash**.
 - Utilidades básicas del sistema: `uname`, `dirname`, `mktemp`, `install`, `mv`, `rm` y `mkdir`.
+- `jq` para leer la ruta del ejecutable que informa Cargo.
 - `curl` y conexión a Internet **únicamente si es necesario instalar Rust mediante rustup**.
 - `sudo` solo cuando el usuario no pueda escribir en las rutas de instalación.
 
@@ -139,8 +141,8 @@ El instalador se encarga de todo el proceso:
 2. Busca Rust y Cargo en `PATH`, `$CARGO_HOME/bin` y `$HOME/.cargo/bin`.
 3. Si no encuentra una instalación utilizable, solicita confirmación antes de usar rustup.
 4. Reutiliza una instalación existente de rustup siempre que sea posible.
-5. Compila `raminfo` en modo release con el usuario normal.
-6. Instala el binario en `/usr/local/bin/raminfo`.
+5. Compila `raminfo` en modo release con el usuario normal y las versiones fijadas en `Cargo.lock`.
+6. Instala en `/usr/local/bin/raminfo` el ejecutable que informó Cargo, incluso si se configuró otro directorio de compilación.
 7. Comprueba que el archivo instalado exista y sea ejecutable.
 
 Al finalizar:
@@ -433,9 +435,11 @@ raminfo/
 - Los accesos a estructuras SMBIOS comprueban longitudes y terminadores antes de leer.
 - Los tamaños y velocidades extendidos tienen en cuenta sus marcadores y valores desconocidos.
 - Las conversiones de `/proc/meminfo` comprueban unidades, campos ausentes y desbordamientos.
-- Una tabla SMBIOS incompleta o dañada produce un error; no se intenta adivinar dónde continúa.
+- La CLI verifica el punto de entrada SMBIOS y comprueba que la tabla respete la longitud declarada. Para un punto de entrada de 32 bits exige el número declarado de estructuras, incluso si Linux recortó bytes sobrantes. Para uno de 64 bits exige un marcador de fin válido.
+- En la biblioteca, `dmi::memory_devices_with_entry_point` aplica las mismas verificaciones. `dmi::memory_devices` acepta tablas sin metadatos y puede leer estructuras completas aunque falte el marcador de fin.
+- `dmi::read_dmi_table` acepta hasta 16 MiB por archivo y devuelve un error si la lectura supera ese límite.
 - Un dato ausente no se sustituye por un valor inventado.
-- La salida de texto escapa caracteres de control del firmware.
+- La salida de texto escapa caracteres de control del firmware. Los diagnósticos también escapan los caracteres de control de los argumentos y las rutas DMI que muestran.
 - El inventario depende de la calidad de la información proporcionada por el firmware.
 - Solo se admite Linux, porque tanto SMBIOS como meminfo se obtienen mediante rutas específicas de ese sistema.
 

@@ -1,6 +1,7 @@
 use std::{borrow::Cow, fmt::Write};
 
 use crate::dmi::MemoryDevice;
+use crate::errors::escape_terminal_text;
 use crate::meminfo::MemoryUsage;
 use serde::Serialize;
 
@@ -85,7 +86,7 @@ pub fn text_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
 
     for module in modules {
         writeln!(output).unwrap();
-        let locator = display_text(module.locator().unwrap_or("sin ubicación"));
+        let locator = escape_terminal_text(module.locator().unwrap_or("sin ubicación"));
         writeln!(output, "Ranura {} ({locator})", module.slot_index()).unwrap();
         let installed = match module {
             MemoryDevice::Installed(module) => module,
@@ -232,23 +233,7 @@ fn format_fixed(bytes: u64, unit: u64, suffix: &str) -> String {
 }
 
 fn display_optional(value: Option<&str>) -> Cow<'_, str> {
-    value.map_or(Cow::Borrowed("no informado"), display_text)
-}
-
-fn display_text(value: &str) -> Cow<'_, str> {
-    let needs_escape = value
-        .chars()
-        .any(|character| character.escape_debug().count() > 1);
-    if needs_escape {
-        Cow::Owned(
-            value
-                .chars()
-                .flat_map(|character| character.escape_debug())
-                .collect(),
-        )
-    } else {
-        Cow::Borrowed(value)
-    }
+    value.map_or(Cow::Borrowed("no informado"), escape_terminal_text)
 }
 
 fn format_bits(value: Option<u16>) -> String {
@@ -335,12 +320,12 @@ mod tests {
         assert_eq!(format_bytes(256 * 1024), "256.00 KiB");
         assert_eq!(format_bytes(512 * 1024 * 1024), "512.00 MiB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GiB");
-        let escaped = display_text("DIMM\u{1b}[2J\nA\r");
+        let escaped = escape_terminal_text("DIMM\u{1b}[2J\nA\r");
         assert_eq!(escaped, "DIMM\\u{1b}[2J\\nA\\r");
         assert!(!escaped.contains('\u{1b}'));
         assert!(!escaped.contains('\n'));
         assert!(!escaped.contains('\r'));
-        assert_eq!(display_text("Memória"), "Memória");
+        assert_eq!(escape_terminal_text("Memória"), "Memória");
     }
 
     #[test]

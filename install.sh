@@ -7,8 +7,7 @@ fi
 
 set -euo pipefail
 
-PROJECT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BINARY="$PROJECT_DIR/target/release/raminfo"
+PROJECT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 INSTALL_PARENT="/usr/local"
 INSTALL_DIR="$INSTALL_PARENT/bin"
 DESTINATION="$INSTALL_DIR/raminfo"
@@ -42,7 +41,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 missing_tools=0
-for tool in uname dirname mktemp install mv rm mkdir; do
+for tool in uname dirname mktemp install mv rm mkdir jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'Error: no se encontró la herramienta necesaria %s.\n' "$tool" >&2
         missing_tools=1
@@ -113,7 +112,7 @@ fi
 if [[ ! -w "$INSTALL_DIR" || ! -x "$INSTALL_DIR" ]]; then
     if ! command -v sudo >/dev/null 2>&1; then
         printf 'Error: no tienes permisos para escribir en %s y sudo no está disponible.\n' "$INSTALL_DIR" >&2
-        printf 'Pide a un administrador que instale %s como %s.\n' "$BINARY" "$DESTINATION" >&2
+        printf 'Pide a un administrador que instale el ejecutable de raminfo en %s.\n' "$DESTINATION" >&2
         exit 1
     fi
     use_sudo=1
@@ -236,8 +235,17 @@ fi
 printf 'Usando %s.\n' "$(rustc --version)"
 printf 'Compilando raminfo en modo release...\n'
 cd "$PROJECT_DIR"
-if ! cargo build --release; then
-    printf 'Error: la compilación de raminfo falló. No se modificó la instalación existente.\n' >&2
+if ! BINARY="$(
+    cargo build --release --locked --package raminfo --bin raminfo --message-format=json-render-diagnostics |
+        jq -nRer --arg manifest "$PROJECT_DIR/Cargo.toml" '
+            [inputs | fromjson? | objects
+                | select(.reason == "compiler-artifact" and .manifest_path == $manifest)
+                | select(.target.name == "raminfo" and .target.kind == ["bin"])
+                | .executable | strings | select(startswith("/"))]
+            | select(length == 1) | .[0]
+        '
+)"; then
+    printf 'Error: falló la compilación o Cargo no informó un único ejecutable de raminfo. No se modificó la instalación existente.\n' >&2
     exit 1
 fi
 

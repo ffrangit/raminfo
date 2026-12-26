@@ -7,7 +7,7 @@ use std::{
 
 use cli::{Command, Options};
 use dmi::MemoryDevice;
-use errors::{RaminfoError, Result};
+use errors::{RaminfoError, Result, escape_terminal_text};
 
 const MEMINFO: &str = "/proc/meminfo";
 
@@ -47,7 +47,8 @@ fn run() -> Result<()> {
     }
 
     let table = dmi::read_dmi_table(Path::new(dmi::DMI_TABLE))?;
-    let modules = dmi::memory_devices(&table)?;
+    let entry_point = dmi::read_dmi_table(Path::new(dmi::SMBIOS_ENTRY_POINT))?;
+    let modules = dmi::memory_devices_with_entry_point(&table, &entry_point)?;
     let selected = select_modules(&modules, &options)?;
     let total_bytes = meminfo::system_memory_bytes(&meminfo_content)?;
 
@@ -95,12 +96,14 @@ fn select_modules<'a>(
         }
         if !slot_found {
             return Err(RaminfoError::NotFound(format!(
-                "no existe la ranura '{slot}' en SMBIOS"
+                "no existe la ranura '{}' en SMBIOS",
+                escape_terminal_text(slot)
             )));
         }
         if selected.is_empty() {
             return Err(RaminfoError::NotFound(format!(
-                "la ranura '{slot}' está vacía; usa --all para verla"
+                "la ranura '{}' está vacía; usa --all para verla",
+                escape_terminal_text(slot)
             )));
         }
         return Ok(selected);
@@ -246,5 +249,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn slot_errors_escape_the_name_after_lookup() {
+        let empty_slot = "DIMM\nB";
+        let modules = [empty_device(empty_slot)];
+        for (slot, expected) in [
+            (empty_slot, r"la ranura 'DIMM\nB' está vacía"),
+            ("DIMM\nC", r"no existe la ranura 'DIMM\nC'"),
+        ] {
+            let options = Options {
+                slot: Some(slot.to_owned()),
+                ..Options::default()
+            };
+            let error = select_modules(&modules, &options).unwrap_err().to_string();
+            assert!(error.contains(expected));
+            assert!(!error.contains('\n'));
+        }
     }
 }

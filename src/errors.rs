@@ -1,4 +1,21 @@
-use std::{fmt, io};
+use std::{borrow::Cow, fmt, io};
+
+/// Escapes terminal control characters in a value before displaying it.
+pub fn escape_terminal_text(value: &str) -> Cow<'_, str> {
+    let needs_escape = value
+        .chars()
+        .any(|character| character.escape_debug().count() > 1);
+    if needs_escape {
+        Cow::Owned(
+            value
+                .chars()
+                .flat_map(|character| character.escape_debug())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(value)
+    }
+}
 
 #[derive(Debug)]
 pub enum RaminfoError {

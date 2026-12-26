@@ -1,11 +1,18 @@
-use std::{collections::HashSet, fs, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 
 use serde::Serialize;
 
 use crate::dmi_constants::*;
-use crate::errors::{RaminfoError, Result};
+use crate::errors::{RaminfoError, Result, escape_terminal_text};
 
 pub const DMI_TABLE: &str = "/sys/firmware/dmi/tables/DMI";
+pub const SMBIOS_ENTRY_POINT: &str = "/sys/firmware/dmi/tables/smbios_entry_point";
+const MAX_DMI_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum MemoryDevice {
@@ -91,24 +98,78 @@ impl Serialize for MemoryDevice {
     }
 }
 
+/// Reads a DMI file up to 16 MiB and rejects larger inputs.
 pub fn read_dmi_table(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|source| {
-        let context = match source.kind() {
-            io::ErrorKind::PermissionDenied => format!(
-                "no se puede leer {}: faltan permisos. Vuelve a ejecutar este programa con sudo",
-                path.display()
-            ),
-            io::ErrorKind::NotFound => format!(
-                "no existe {}. Este sistema no expone la tabla SMBIOS mediante Linux",
-                path.display()
-            ),
-            _ => format!("no se puede leer {}", path.display()),
-        };
-        RaminfoError::Io {
-            context: Some(context),
-            source,
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_DMI_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|source| {
+            let path = path.to_string_lossy();
+            let path = escape_terminal_text(&path);
+            let context = match source.kind() {
+                io::ErrorKind::PermissionDenied => format!(
+                    "no se puede leer {path}: faltan permisos. Vuelve a ejecutar este programa con sudo"
+                ),
+                io::ErrorKind::NotFound => {
+                    format!("no existe {path}. Este sistema no expone la tabla SMBIOS mediante Linux")
+                }
+                _ => format!("no se puede leer {path}"),
+            };
+            RaminfoError::Io {
+                context: Some(context),
+                source,
+            }
+        })?;
+    if bytes.len() > MAX_DMI_BYTES {
+        return Err(RaminfoError::InvalidData(format!(
+            "{} supera el límite de lectura SMBIOS de {MAX_DMI_BYTES} bytes",
+            escape_terminal_text(&path.to_string_lossy())
+        )));
+    }
+    Ok(bytes)
+}
+
+enum TableBoundary {
+    Unspecified,
+    Counted { max_length: usize, count: usize },
+    EndMarker { max_length: usize },
+}
+
+fn table_boundary(entry_point: &[u8]) -> Option<TableBoundary> {
+    if entry_point.starts_with(b"_SM3_") {
+        let length = usize::from(*entry_point.get(6)?);
+        let header = entry_point.get(..length)?;
+        if length < 0x18 || !valid_checksum(header) {
+            return None;
         }
+        let max_length = usize::try_from(read_u32(header, 0x0c)?).ok()?;
+        return Some(TableBoundary::EndMarker { max_length });
+    }
+
+    let (dmi_header, has_complete_dmi_header) = if entry_point.starts_with(b"_SM_") {
+        let length = usize::from(*entry_point.get(5)?);
+        let header = entry_point.get(..length)?;
+        if length < 0x1e || !valid_checksum(header) {
+            return None;
+        }
+        // Linux can expose the 30-byte SMBIOS 2.1 entry point without the final BCD byte.
+        (&header[0x10..], length > 0x1e)
+    } else {
+        (entry_point, true)
+    };
+    if !dmi_header.starts_with(b"_DMI_")
+        || (has_complete_dmi_header && !dmi_header.get(..0x0f).is_some_and(valid_checksum))
+    {
+        return None;
+    }
+    Some(TableBoundary::Counted {
+        max_length: usize::from(read_u16(dmi_header, 0x06)?),
+        count: usize::from(read_u16(dmi_header, 0x0c)?),
     })
+}
+
+fn valid_checksum(bytes: &[u8]) -> bool {
+    bytes.iter().copied().fold(0u8, u8::wrapping_add) == 0
 }
 
 struct Structure<'a> {
@@ -140,35 +201,54 @@ fn read_structure(table: &[u8], offset: usize) -> Result<(Structure<'_>, usize)>
     Ok((structure, strings_end + 2))
 }
 
-fn structures(table: &[u8]) -> impl Iterator<Item = Result<Structure<'_>>> {
-    let mut offset = 0;
-    let mut finished = false;
-    std::iter::from_fn(move || {
-        if finished || offset >= table.len() {
-            return None;
-        }
-        match read_structure(table, offset) {
-            Ok((structure, next_offset)) => {
-                offset = next_offset;
-                if structure.kind == SmbiosType::END_OF_TABLE.0 {
-                    finished = true;
-                }
-                Some(Ok(structure))
-            }
-            Err(error) => {
-                finished = true;
-                Some(Err(error))
-            }
-        }
-    })
+/// Parses raw structures without requiring entry-point metadata or an end marker.
+pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
+    parse_memory_devices(table, TableBoundary::Unspecified)
 }
 
-pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
+/// Checks that the table is complete according to its SMBIOS entry point.
+pub fn memory_devices_with_entry_point(
+    table: &[u8],
+    entry_point: &[u8],
+) -> Result<Vec<MemoryDevice>> {
+    let boundary = table_boundary(entry_point).ok_or_else(|| {
+        RaminfoError::InvalidData(
+            "el punto de entrada SMBIOS es inválido o está incompleto".to_owned(),
+        )
+    })?;
+    parse_memory_devices(table, boundary)
+}
+
+fn parse_memory_devices(table: &[u8], boundary: TableBoundary) -> Result<Vec<MemoryDevice>> {
+    let max_length = match boundary {
+        TableBoundary::Counted { max_length, .. } | TableBoundary::EndMarker { max_length } => {
+            max_length
+        }
+        TableBoundary::Unspecified => table.len(),
+    };
+    if table.len() > max_length {
+        return Err(RaminfoError::InvalidData(
+            "la tabla SMBIOS supera la longitud declarada en el punto de entrada".to_owned(),
+        ));
+    }
+
     let mut system_arrays = HashSet::new();
     let mut devices = Vec::new();
+    let mut offset = 0;
+    let mut structure_count = 0;
+    let mut valid_end_marker = false;
 
-    for structure in structures(table) {
-        let structure = structure?;
+    while offset < table.len() {
+        let (structure, next_offset) = read_structure(table, offset)?;
+        offset = next_offset;
+        structure_count += 1;
+        // Counted tables can contain structures after type 127 on some systems.
+        if structure.kind == SmbiosType::END_OF_TABLE.0
+            && !matches!(boundary, TableBoundary::Counted { .. })
+        {
+            valid_end_marker = structure.formatted.len() == 4 && structure.strings.is_empty();
+            break;
+        }
         if structure.kind == SmbiosType::MEMORY_ARRAY.0 {
             if structure.formatted.len() < MIN_MEMORY_ARRAY_LENGTH {
                 return Err(invalid_table());
@@ -191,6 +271,20 @@ pub fn memory_devices(table: &[u8]) -> Result<Vec<MemoryDevice>> {
                 devices.push((array_handle, structure.formatted, structure.strings));
             }
         }
+    }
+
+    match boundary {
+        TableBoundary::Counted { count, .. } if structure_count != count => {
+            return Err(RaminfoError::InvalidData(format!(
+                "la tabla SMBIOS contiene {structure_count} estructuras y el punto de entrada declara {count}"
+            )));
+        }
+        TableBoundary::EndMarker { .. } if !valid_end_marker => {
+            return Err(RaminfoError::InvalidData(
+                "la tabla SMBIOS no contiene un marcador de fin de tabla válido".to_owned(),
+            ));
+        }
+        _ => {}
     }
 
     let devices: Vec<MemoryDevice> = devices
@@ -583,6 +677,30 @@ mod tests {
     }
 
     #[test]
+    fn dmi_read_limit_accepts_exact_size_and_rejects_one_extra_byte() {
+        let path = std::env::temp_dir().join(format!(
+            "raminfo\ndmi-{}-{:016x}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let file = fs::File::create_new(&path).unwrap();
+        file.set_len(MAX_DMI_BYTES as u64).unwrap();
+        let exact_size = read_dmi_table(&path).map(|bytes| bytes.len());
+
+        file.set_len(MAX_DMI_BYTES as u64 + 1).unwrap();
+        let oversized = read_dmi_table(&path);
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(exact_size.unwrap(), MAX_DMI_BYTES);
+        let Err(RaminfoError::InvalidData(message)) = oversized else {
+            panic!("expected DMI read limit error");
+        };
+        assert!(message.contains(&format!("{MAX_DMI_BYTES} bytes")));
+        assert!(message.contains(r"raminfo\ndmi-"));
+        assert!(!message.contains('\n'));
+    }
+
+    #[test]
     fn rejects_invalid_extended_values() {
         let mut data = vec![0; 0x5c];
         data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
@@ -680,6 +798,130 @@ mod tests {
         let devices = memory_devices(&table).unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].locator(), Some("DIMM_A1"));
+    }
+
+    fn set_checksum(header: &mut [u8], offset: usize) {
+        header[offset] = 0;
+        header[offset] = 0u8.wrapping_sub(header.iter().copied().fold(0, u8::wrapping_add));
+    }
+
+    fn entry_point_32(max_length: usize, count: u16) -> [u8; 0x1f] {
+        let mut header = [0; 0x1f];
+        header[..4].copy_from_slice(b"_SM_");
+        header[5] = 0x1f;
+        header[6..8].copy_from_slice(&[2, 8]);
+        header[0x10..0x15].copy_from_slice(b"_DMI_");
+        header[0x16..0x18].copy_from_slice(&u16::try_from(max_length).unwrap().to_le_bytes());
+        header[0x1c..0x1e].copy_from_slice(&count.to_le_bytes());
+        header[0x1e] = 0x28;
+        set_checksum(&mut header[0x10..], 5);
+        set_checksum(&mut header, 4);
+        header
+    }
+
+    fn entry_point_64(max_length: usize) -> [u8; 0x18] {
+        let mut header = [0; 0x18];
+        header[..5].copy_from_slice(b"_SM3_");
+        header[6..10].copy_from_slice(&[0x18, 3, 9, 0]);
+        header[0x0a] = 1;
+        header[0x0c..0x10].copy_from_slice(&u32::try_from(max_length).unwrap().to_le_bytes());
+        set_checksum(&mut header, 5);
+        header
+    }
+
+    #[test]
+    fn counted_table_requires_all_declared_records_within_the_length() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "DIMM_A1"));
+        let first_device_end = table.len();
+        table.extend(end_of_table());
+        table.extend(installed_memory_device(1, "DIMM_B1"));
+
+        // Linux may trim unused space once it reaches the declared structure count.
+        let header = entry_point_32(table.len() + 16, 4);
+        let devices = memory_devices_with_entry_point(&table, &header).unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[1].locator(), Some("DIMM_B1"));
+        assert!(matches!(
+            memory_devices_with_entry_point(&table[..first_device_end], &header),
+            Err(RaminfoError::InvalidData(message)) if message.contains("declara 4")
+        ));
+        for header in [
+            entry_point_32(table.len(), 3),
+            entry_point_32(table.len() - 1, 4),
+        ] {
+            assert!(matches!(
+                memory_devices_with_entry_point(&table, &header),
+                Err(RaminfoError::InvalidData(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn accepts_legacy_dmi_and_short_smbios_21_entry_points() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "DIMM_A1"));
+        let expected = memory_devices(&table).unwrap();
+        let mut header = entry_point_32(table.len(), 2);
+
+        assert_eq!(
+            memory_devices_with_entry_point(&table, &header[0x10..]).unwrap(),
+            expected
+        );
+
+        header[5] = 0x1e;
+        header[7] = 1;
+        set_checksum(&mut header[..0x1e], 4);
+        assert_eq!(
+            memory_devices_with_entry_point(&table, &header[..0x1e]).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn smbios3_requires_a_complete_end_marker_within_its_bound() {
+        let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+        table.extend(installed_memory_device(1, "DIMM_A1"));
+        let marker_start = table.len();
+        table.extend(end_of_table());
+        let header = entry_point_64(table.len() + 16);
+        let devices = memory_devices_with_entry_point(&table, &header).unwrap();
+        assert_eq!(devices.len(), 1);
+
+        for size in [marker_start, table.len() - 1] {
+            assert!(matches!(
+                memory_devices_with_entry_point(&table[..size], &header),
+                Err(RaminfoError::InvalidData(_))
+            ));
+        }
+        assert!(matches!(
+            memory_devices_with_entry_point(&table, &entry_point_64(table.len() - 1)),
+            Err(RaminfoError::InvalidData(_))
+        ));
+
+        table.truncate(marker_start);
+        table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &["extra"]));
+        assert!(matches!(
+            memory_devices_with_entry_point(&table, &header),
+            Err(RaminfoError::InvalidData(message)) if message.contains("marcador")
+        ));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_corrupt_entry_points() {
+        let table = end_of_table();
+        let mut header_32 = entry_point_32(table.len(), 1);
+        // Keep the outer checksum valid to isolate the intermediate checksum.
+        header_32[0x18] ^= 1;
+        set_checksum(&mut header_32, 4);
+        let mut header_64 = entry_point_64(table.len());
+        header_64[5] ^= 1;
+        for header in [&header_32[..], &header_64[..], b"_SM3_", b"_DMI_", b"other"] {
+            assert!(matches!(
+                memory_devices_with_entry_point(&table, header),
+                Err(RaminfoError::InvalidData(message)) if message.contains("punto de entrada")
+            ));
+        }
     }
 
     #[test]
