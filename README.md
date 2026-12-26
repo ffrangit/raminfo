@@ -4,7 +4,7 @@
 >
 > Inventario de módulos mediante SMBIOS y uso actual de RAM y swap mediante `/proc/meminfo`.
 
-`raminfo` es una herramienta de línea de comandos escrita en **Rust** que permite consultar qué memoria tiene instalada un sistema Linux y cómo está siendo utilizada. Lee directamente los datos expuestos por el kernel: no ejecuta `dmidecode`, no depende de herramientas externas para obtener la información y no modifica el sistema.
+`raminfo` es una herramienta de línea de comandos escrita en **Rust** para consultar la memoria instalada y su uso en Linux. Lee los datos de memoria directamente del kernel. El aviso opcional de actualizaciones consulta GitHub mediante `curl`.
 
 ---
 
@@ -27,7 +27,7 @@
 
 ## 🔍 Cómo funciona
 
-El programa utiliza dos fuentes de información independientes:
+El inventario combina la tabla SMBIOS y su punto de entrada con la memoria total que informa Linux. El modo de uso lee las métricas de memoria y swap desde `/proc/meminfo`.
 
 | Fuente | Ruta | Información obtenida |
 |---|---|---|
@@ -44,10 +44,13 @@ Argumentos
 Análisis de opciones
     │
     ▼
-Lectura de SMBIOS ────────► Lectura de /proc/meminfo
-    │                              │
-    ▼                              ▼
-Estructuras tipo 16 y 17       MemTotal
+Lectura de MemTotal desde /proc/meminfo
+    │
+    ▼
+Lectura y validación de DMI con smbios_entry_point
+    │
+    ▼
+Estructuras SMBIOS tipo 16 y 17
     │
     ▼
 Dispositivos de memoria del sistema
@@ -123,7 +126,7 @@ En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administra
 - `jq` para leer la ruta del ejecutable que informa Cargo.
 - `curl` y `sh` si es necesario descargar e instalar rustup.
 - Conexión a Internet si hay que descargar Rust o si las dependencias de Cargo todavía no están en caché.
-- `git` y conexión con GitHub para `./install.sh --update`.
+- `git` y conexión con GitHub para `./install.sh --update`. El instalador también usa Git para registrar el commit del binario desde una copia oficial limpia.
 - `sudo` solo cuando el usuario no pueda escribir en las rutas de instalación.
 
 ---
@@ -138,7 +141,7 @@ cd raminfo
 ./install.sh
 ```
 
-En una terminal interactiva, un cuadrado naranja animado muestra la etapa en curso. Usa `NO_COLOR=1 ./install.sh` para quitar el color. Con la salida redirigida, el progreso se escribe en texto plano. Si una etapa falla, se muestra el diagnóstico de la herramienta.
+En una terminal interactiva con `sleep` disponible, un cuadrado naranja animado muestra la etapa en curso. Usa `NO_COLOR=1 ./install.sh` para quitar el color. Con la salida redirigida, el progreso se escribe en texto plano. Si una etapa falla, se muestra el diagnóstico de la herramienta.
 
 El instalador se encarga de todo el proceso:
 
@@ -184,13 +187,19 @@ Las ejecuciones en línea comprueban el canal `stable` mediante `rustup update s
 
 ### Actualizar una instalación
 
-Puedes volver a ejecutar `./install.sh` después de una interrupción o para comprobar una instalación existente. Cargo aprovecha los artefactos que ya tiene en caché. La versión anterior permanece disponible hasta que la copia nueva supera las comprobaciones y se publica.
+Puedes volver a ejecutar el instalador después de una interrupción. Cargo reutiliza los artefactos que ya tiene en caché. Si el ejecutable instalado coincide con el compilado, tiene permisos `755` y arranca, el instalador muestra «Raminfo ya está actualizado» y termina. Cuando hay cambios, la versión anterior permanece disponible hasta que el reemplazo supera las comprobaciones.
 
-- `./install.sh` compila e instala el código de la copia local.
-- `./install.sh --update` trae `main` desde el repositorio oficial de GitHub y luego compila e instala. La rama local debe ser `main` y estar limpia. Git solo permite avanzar por fast-forward y protege los archivos locales ignorados.
-- `./install.sh --offline` compila la copia local con Rust y las dependencias ya disponibles. Cargo usa su modo offline y el instalador omite las consultas a GitHub y Rustup.
+| Comando | Qué hace |
+|---|---|
+| `./install.sh` | Compila la copia local y comprueba si hay una actualización de Rust cuando usa el toolchain estable de rustup. |
+| `./install.sh --update` | Trae `main` desde el repositorio oficial de GitHub antes de compilar e instalar. Requiere estar en una rama `main` limpia y permite avanzar únicamente por fast-forward. |
+| `./install.sh --offline` | Compila la copia local con un toolchain compatible y las dependencias en caché. Usa el modo offline de Cargo y omite las consultas a GitHub y Rustup. |
 
-Al instalar desde una copia limpia de un commit publicado en `main`, el ejecutable registra ese commit. En una terminal interactiva y como usuario sin privilegios, `raminfo` puede consultar GitHub una vez al día por commit. Si `main` ha avanzado, muestra en `stderr` cómo actualizar. El aviso funciona después del comando y conserva la salida JSON. Usa `RAMINFO_NO_UPDATE_CHECK=1` para desactivar la consulta. Si GitHub o `curl` no están disponibles, el comando local sigue funcionando.
+### Avisos de actualización
+
+Al instalar con el script desde una copia oficial limpia de un commit publicado en `main`, el ejecutable registra ese commit. Después de un comando exitoso en una terminal interactiva sin privilegios, `raminfo` puede consultar GitHub. Si `main` ha avanzado, el aviso se escribe en `stderr` y sugiere ejecutar `./install.sh --update` desde el repositorio. Los informes de texto y JSON se siguen escribiendo en `stdout`.
+
+La consulta se realiza como máximo una vez por día UTC y por commit. El resultado se guarda en `$XDG_CACHE_HOME/raminfo` o, por defecto, en `~/.cache/raminfo`. Las ejecuciones con `sudo` o con la salida redirigida omiten la consulta. Puedes desactivarla con `RAMINFO_NO_UPDATE_CHECK=1`. Si GitHub o `curl` no están disponibles, el comando local sigue funcionando.
 
 ---
 
@@ -201,10 +210,10 @@ Al instalar desde una copia limpia de un commit publicado en `main`, el ejecutab
 ```bash
 git clone https://github.com/ffrangit/raminfo.git
 cd raminfo
-cargo build --release
+cargo build --release --locked
 ```
 
-El ejecutable queda en `target/release/raminfo`:
+Con la configuración predeterminada de Cargo, el ejecutable queda en `target/release/raminfo`:
 
 ```bash
 ./target/release/raminfo --usage
@@ -217,7 +226,7 @@ La compilación se realiza siempre con el usuario normal. Solo la lectura del in
 ### Compilar e instalar manualmente
 
 ```bash
-cargo build --release
+cargo build --release --locked
 sudo install -m 755 target/release/raminfo /usr/local/bin/raminfo
 ```
 
@@ -247,7 +256,7 @@ Si `/usr/local/bin` no está incluido en `PATH`, utiliza la ruta completa `/usr/
 
 ### Qué comandos necesitan `sudo`
 
-| Comando | Qué lee | ¿Normalmente necesita `sudo`? |
+| Comando | Fuentes del informe | ¿Normalmente necesita `sudo`? |
 |---|---|---|
 | `raminfo` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
 | `raminfo --json` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
@@ -257,7 +266,7 @@ Si `/usr/local/bin` no está incluido en `PATH`, utiliza la ruta completa `/usr/
 | `raminfo --usage --json` | Solo `/proc/meminfo` | **No** |
 | `raminfo --help` | Ninguna fuente del sistema | **No** |
 
-`--json`, `--slot` y `--all` no cambian los permisos necesarios: son modificadores del inventario. En equipos donde DMI sea legible por el usuario, `sudo` tampoco será necesario para esos comandos.
+Los permisos dependen del modo de consulta. El inventario requiere acceso a los archivos SMBIOS. El uso de memoria en texto o JSON funciona con acceso a `/proc/meminfo`.
 
 ### Ejemplos
 
@@ -396,7 +405,8 @@ raminfo/
 │   ├── dmi_constants.rs
 │   ├── meminfo.rs
 │   ├── output.rs
-│   └── errors.rs
+│   ├── errors.rs
+│   └── update.rs
 └── tests/
     ├── integration.rs
     └── fixtures/
@@ -411,9 +421,9 @@ raminfo/
 
 | Archivo | Responsabilidad |
 |---|---|
-| `Cargo.toml` | Define el paquete, la edición de Rust, dependencias y pruebas |
+| `Cargo.toml` | Define el paquete, la edición y versión mínima de Rust, las dependencias y las pruebas |
 | `Cargo.lock` | Fija las versiones resueltas de las dependencias |
-| `install.sh` | Detecta el entorno, compila e instala el binario de forma segura |
+| `install.sh` | Comprueba el toolchain, actualiza la copia local bajo petición e instala el binario verificado |
 | `src/main.rs` | Punto de entrada, coordinación, selección de módulos y escritura de la salida |
 | `src/lib.rs` | Expone los módulos de la biblioteca `raminfo` |
 | `src/cli.rs` | Analiza y valida las opciones de la línea de comandos |
@@ -422,6 +432,7 @@ raminfo/
 | `src/meminfo.rs` | Interpreta `/proc/meminfo` y calcula el uso de memoria |
 | `src/output.rs` | Genera los informes de texto y JSON |
 | `src/errors.rs` | Define `RaminfoError`, el tipo `Result` y los mensajes de error |
+| `src/update.rs` | Consulta actualizaciones de GitHub, conserva el resultado en caché y emite el aviso en la terminal |
 | `tests/integration.rs` | Prueba el parser, los informes y el ejecutable completo |
 | `tests/fixtures/` | Contiene tablas DMI y contenido de meminfo usados en las pruebas |
 
@@ -429,8 +440,8 @@ raminfo/
 
 | Dependencia | Uso |
 |---|---|
-| `serde` | Serialización de las estructuras de datos |
-| `serde_json` | Generación de la salida JSON |
+| `serde` | Serialización de los informes y deserialización de la respuesta de actualizaciones |
+| `serde_json` | Generación de los informes JSON y lectura de la comparación de commits de GitHub |
 | `fastrand` | Mutaciones deterministas de tablas SMBIOS durante las pruebas; solo desarrollo |
 
 ---
@@ -455,22 +466,22 @@ raminfo/
 Compilar en modo desarrollo:
 
 ```bash
-cargo build
+cargo build --locked
 ```
 
 Ejecutar todas las pruebas:
 
 ```bash
-cargo test
+cargo test --locked --all-targets
 ```
 
 Ejecutar Clippy tratando las advertencias como errores:
 
 ```bash
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Las pruebas incluyen casos unitarios, integración con fixtures SMBIOS, validación del ejecutable y mutaciones de tablas para comprobar que entradas dañadas no provoquen pánicos.
+Las pruebas cubren el parser y los informes con fixtures SMBIOS, el ejecutable, los avisos de actualización y la caché diaria. Las mutaciones deterministas de tablas comprueban que entradas dañadas no provoquen pánicos.
 
 ---
 
