@@ -112,15 +112,16 @@ En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administra
 
 ### Para compilar
 
-- **Rust y Cargo**, con soporte para la edición 2024 de Rust.
+- **Rust y Cargo 1.85 o posteriores**, con soporte para la edición 2024 de Rust.
 - Las herramientas habituales de compilación requeridas por la toolchain.
 
 ### Para el instalador
 
 - **Bash**.
-- Utilidades básicas del sistema: `uname`, `dirname`, `mktemp`, `install`, `mv`, `rm` y `mkdir`.
+- Utilidades básicas del sistema: `uname`, `realpath`, `mktemp`, `install`, `mv` con soporte para `-T`, `rm` y `mkdir`.
 - `jq` para leer la ruta del ejecutable que informa Cargo.
-- `curl` y conexión a Internet **únicamente si es necesario instalar Rust mediante rustup**.
+- `curl` y `sh` si es necesario descargar e instalar rustup.
+- Conexión a Internet si hay que descargar Rust o si las dependencias de Cargo todavía no están en caché.
 - `sudo` solo cuando el usuario no pueda escribir en las rutas de instalación.
 
 ---
@@ -138,12 +139,11 @@ cd raminfo
 El instalador se encarga de todo el proceso:
 
 1. Comprueba que el entorno sea Linux y que las herramientas necesarias estén disponibles.
-2. Busca Rust y Cargo en `PATH`, `$CARGO_HOME/bin` y `$HOME/.cargo/bin`.
-3. Si no encuentra una instalación utilizable, solicita confirmación antes de usar rustup.
-4. Reutiliza una instalación existente de rustup siempre que sea posible.
-5. Compila `raminfo` en modo release con el usuario normal y las versiones fijadas en `Cargo.lock`.
-6. Instala en `/usr/local/bin/raminfo` el ejecutable que informó Cargo, incluso si se configuró otro directorio de compilación.
-7. Comprueba que el archivo instalado exista y sea ejecutable.
+2. Desde el directorio del proyecto, busca Rust y Cargo en `PATH` y en el directorio de binarios de Cargo.
+3. Si necesita otra versión, reutiliza el toolchain estable de rustup si está disponible. Pide confirmación antes de descargar un toolchain o instalar rustup.
+4. Compila `raminfo` para el sistema local en modo release con el usuario normal y las versiones fijadas en `Cargo.lock`.
+5. Prueba el ejecutable informado por Cargo con `--help`, incluso si se configuró otro directorio de compilación.
+6. Crea `/usr/local/bin` si hace falta, comprueba que arranque la copia preparada y la renombra a `/usr/local/bin/raminfo`.
 
 Al finalizar:
 
@@ -157,20 +157,20 @@ raminfo --usage
 Si Rust o Cargo no están disponibles, el script ofrece instalarlos mediante el instalador oficial de rustup. Esta operación:
 
 - Requiere confirmación explícita.
-- Utiliza HTTPS y el origen oficial `https://sh.rustup.rs`.
+- Descarga el instalador desde `https://sh.rustup.rs` por HTTPS, con límites de tiempo y sin leer `.curlrc`.
 - Instala el toolchain stable con el perfil mínimo.
 - No se ejecuta como root.
 - No modifica la configuración del shell gracias a `--no-modify-path`.
 - Activa el entorno únicamente para el proceso de instalación.
 
-Si rustup ya existe pero no hay un toolchain utilizable, se instala o activa stable para esa ejecución mediante `RUSTUP_TOOLCHAIN`, **sin sustituir el toolchain predeterminado del usuario**.
+Cuando el instalador selecciona el toolchain estable, invoca Rust y Cargo mediante `rustup run stable` para esa ejecución. Si rustup ya estaba instalado, se conserva su toolchain predeterminado.
 
 ### Privilegios y seguridad del instalador
 
 - Debe ejecutarse como usuario normal: **no debe invocarse con `sudo ./install.sh`**.
 - La compilación y la instalación de Rust nunca se realizan mediante `sudo`.
 - `sudo` se reserva para crear `/usr/local/bin` si fuera necesario y para preparar y sustituir el binario.
-- La actualización se prepara primero en un archivo temporal del mismo directorio y se completa mediante un renombrado.
+- La actualización se prepara en un archivo temporal del directorio de destino. El instalador prueba el arranque como usuario normal y publica la copia con `mv -T`.
 - Los temporales se eliminan al terminar, cancelar o producirse un error.
 - No se sobrescriben enlaces simbólicos ni destinos que no sean archivos regulares.
 - No se descargan releases ni se actualiza `raminfo` automáticamente.
