@@ -9,12 +9,17 @@ use cli::{Command, Options};
 use dmi::MemoryDevice;
 use errors::{RaminfoError, Result, escape_terminal_text};
 
+mod update;
+
 const MEMINFO: &str = "/proc/meminfo";
 
 fn main() {
-    if let Err(error) = run() {
-        let _ = writeln!(io::stderr().lock(), "Error: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(()) => update::notify(),
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "Error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 

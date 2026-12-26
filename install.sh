@@ -11,9 +11,33 @@ INSTALL_PARENT="/usr/local"
 INSTALL_DIR="$INSTALL_PARENT/bin"
 DESTINATION="$INSTALL_DIR/raminfo"
 TEMP_BINARY=""
-RUSTUP_INSTALLER=""
+WORK_DIR=""
+SPINNER_PID=""
+SPINNER_COLOR=""
+SPINNER_RESET=""
+show_spinner=0
 use_sudo=0
 MINIMUM_RUST_VERSION=1.85 # Keep in sync with Cargo.toml.
+UPSTREAM_URL=https://github.com/ffrangit/raminfo.git
+offline=0
+update_source=0
+
+case "${1:-}" in
+    --offline) offline=1 ;;
+    --update) update_source=1 ;;
+    -h|--help)
+        printf '%s\n' 'Uso: ./install.sh [--update | --offline]' \
+            '  --update   Trae los cambios de main desde GitHub antes de instalar.' \
+            '  --offline  Instala desde la copia local y la caché, sin actualizar Rust.'
+        exit 0
+        ;;
+    '') ;;
+    *) printf 'Error: opción desconocida. Usa ./install.sh --help.\n' >&2; exit 1 ;;
+esac
+if (( $# > 1 )); then
+    printf 'Error: elige una sola opción. Usa ./install.sh --help.\n' >&2
+    exit 1
+fi
 
 run_privileged() {
     if (( use_sudo )); then
@@ -23,14 +47,58 @@ run_privileged() {
     fi
 }
 
+animate_step() {
+    local label=$1 frame
+    while kill -0 "$$" 2>/dev/null; do
+        for frame in '■  ' ' ■ ' '  ■' ' ■ '; do
+            printf '\r\033[2K  %s%s%s  %s…' \
+                "$SPINNER_COLOR" "$frame" "$SPINNER_RESET" "$label" >&2
+            sleep 0.14
+        done
+    done
+}
+
+stop_spinner() {
+    if [[ -n "$SPINNER_PID" ]]; then
+        kill "$SPINNER_PID" 2>/dev/null || true
+        wait "$SPINNER_PID" 2>/dev/null || true
+        SPINNER_PID=""
+        printf '\r\033[2K' >&2
+    fi
+}
+
+run_step() {
+    local label=$1 status=0
+    shift
+
+    if (( show_spinner )); then
+        animate_step "$label" &
+        SPINNER_PID=$!
+    else
+        printf '%s...\n' "$label" >&2
+    fi
+
+    "$@" >"$WORK_DIR/step.log" 2>&1 || status=$?
+    stop_spinner
+
+    if (( status )); then
+        printf 'Error durante la etapa «%s».\n' "$label" >&2
+        cat -- "$WORK_DIR/step.log" >&2 || true
+    elif (( show_spinner )); then
+        printf '  ✓  %s\n' "$label" >&2
+    fi
+    return "$status"
+}
+
 cleanup() {
     local status=$?
 
+    stop_spinner
     if [[ -n "$TEMP_BINARY" ]]; then
         run_privileged rm -f -- "$TEMP_BINARY" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$RUSTUP_INSTALLER" ]]; then
-        rm -f -- "$RUSTUP_INSTALLER" >/dev/null 2>&1 || true
+    if [[ -n "$WORK_DIR" ]]; then
+        rm -rf -- "$WORK_DIR" >/dev/null 2>&1 || true
     fi
 
     return "$status"
@@ -41,7 +109,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 missing_tools=0
-for tool in uname realpath mktemp install mv rm mkdir jq; do
+for tool in uname realpath mktemp install mv rm mkdir cat cmp stat jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'Error: no se encontró la herramienta necesaria %s.\n' "$tool" >&2
         missing_tools=1
@@ -98,6 +166,13 @@ check_destination() {
     fi
 }
 
+installation_is_current() {
+    [[ ! -L "$DESTINATION" && -f "$DESTINATION" && -x "$DESTINATION" ]] &&
+        [[ "$(stat -c '%a' -- "$DESTINATION" 2>/dev/null)" == 755 ]] &&
+        cmp -s -- "$1" "$DESTINATION" &&
+        "$DESTINATION" --help >/dev/null 2>&1
+}
+
 select_install_privileges() {
     local directory=$INSTALL_PARENT
     if [[ -d "$INSTALL_DIR" ]]; then
@@ -114,10 +189,80 @@ select_install_privileges() {
 }
 
 check_destination || exit 1
-select_install_privileges || exit 1
+
+if ! WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/raminfo-install.XXXXXX")"; then
+    printf 'Error: no se pudo crear el directorio temporal del instalador.\n' >&2
+    exit 1
+fi
+
+if [[ -t 2 && ${TERM:-dumb} != dumb ]] && command -v sleep >/dev/null 2>&1; then
+    show_spinner=1
+    if [[ -z ${NO_COLOR:-} ]]; then
+        SPINNER_COLOR=$'\033[38;5;208m'
+        SPINNER_RESET=$'\033[0m'
+    fi
+fi
+
+official_checkout() {
+    command -v git >/dev/null 2>&1 &&
+        [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$PROJECT_DIR" ]] || return 1
+    case "$(git config --get-all remote.origin.url)" in
+        https://github.com/ffrangit/raminfo|"$UPSTREAM_URL"|git@github.com:ffrangit/raminfo.git|ssh://git@github.com/ffrangit/raminfo.git) ;;
+        *) return 1 ;;
+    esac
+}
+
+clean_checkout() {
+    local changes
+    changes="$(git --no-optional-locks status --porcelain --untracked-files=normal)" &&
+        [[ -z "$changes" ]]
+}
+
+update_checkout() {
+    if ! official_checkout || [[ "$(git symbolic-ref --quiet --short HEAD)" != main ]]; then
+        printf 'Error: --update requiere la rama main del repositorio oficial de raminfo.\n' >&2
+        return 1
+    fi
+    if ! clean_checkout; then
+        printf 'Error: guarda los cambios locales antes de usar --update.\n' >&2
+        return 1
+    fi
+
+    local current latest current_script latest_script
+    current="$(git rev-parse --verify HEAD)" || return 1
+    run_step 'Buscando cambios de raminfo en GitHub' env GIT_TERMINAL_PROMPT=0 \
+        git fetch --no-tags "$UPSTREAM_URL" refs/heads/main:refs/remotes/origin/main || return 1
+    latest="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" || return 1
+    if [[ "$(git symbolic-ref --quiet --short HEAD)" != main || "$(git rev-parse --verify HEAD)" != "$current" ]] ||
+        ! clean_checkout; then
+        printf 'Error: la copia local cambió durante la consulta. Vuelve a ejecutar --update.\n' >&2
+        return 1
+    fi
+    if [[ "$current" == "$latest" ]]; then
+        return 0
+    fi
+    if ! git merge-base --is-ancestor "$current" "$latest"; then
+        printf 'Error: la rama local tiene commits que no están en main de GitHub.\n' >&2
+        return 1
+    fi
+
+    current_script="$(git rev-parse "$current:install.sh")" || return 1
+    latest_script="$(git rev-parse "$latest:install.sh")" || return 1
+    run_step 'Actualizando la copia local de raminfo' git merge --ff-only --no-autostash \
+        --no-overwrite-ignore "$latest" || return 1
+    if [[ "$current_script" != "$latest_script" ]]; then
+        rm -rf -- "$WORK_DIR" || return 1
+        WORK_DIR=""
+        exec "$BASH" "$PROJECT_DIR/install.sh"
+    fi
+}
+
+if (( update_source )); then
+    update_checkout || exit 1
+fi
 
 if [[ -f "$DESTINATION" ]]; then
-    printf 'Se detectó una instalación previa en %s; se actualizará al finalizar la compilación.\n' "$DESTINATION"
+    printf 'Se detectó una instalación previa en %s.\n' "$DESTINATION"
 elif command -v raminfo >/dev/null 2>&1; then
     printf 'Se detectó otro raminfo en %s; esa copia no se modificará.\n' "$(command -v raminfo)"
 fi
@@ -168,6 +313,7 @@ activate_rust() {
 }
 
 download_rustup() {
+    local installer="$WORK_DIR/rustup-init.sh"
     if [[ -z "$CARGO_BIN_DIR" ]]; then
         printf 'Error: HOME y CARGO_HOME no están definidos; no se puede localizar ni instalar rustup.\n' >&2
         return 1
@@ -177,55 +323,76 @@ download_rustup() {
         return 1
     fi
 
-    if ! RUSTUP_INSTALLER="$(mktemp "${TMPDIR:-/tmp}/raminfo-rustup.XXXXXX")"; then
-        printf 'Error: no se pudo crear un archivo temporal para el instalador de rustup.\n' >&2
-        return 1
-    fi
-
-    printf 'Descargando el instalador oficial de rustup mediante HTTPS...\n'
-    if ! curl -q --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
-        --connect-timeout 15 --max-time 120 --output "$RUSTUP_INSTALLER" https://sh.rustup.rs; then
+    if ! run_step 'Obteniendo rustup' curl -q --proto '=https' --tlsv1.2 --fail --location \
+        --silent --show-error --connect-timeout 15 --max-time 120 --output "$installer" https://sh.rustup.rs; then
         printf 'Error: no se pudo descargar rustup. Comprueba tu conexión y vuelve a intentarlo.\n' >&2
         return 1
     fi
-    if [[ ! -s "$RUSTUP_INSTALLER" ]]; then
+    if [[ ! -s "$installer" ]]; then
         printf 'Error: la descarga del instalador de rustup está vacía.\n' >&2
         return 1
     fi
 
-    printf 'Instalando Rust con el perfil mínimo y sin modificar la configuración del shell...\n'
-    if ! sh "$RUSTUP_INSTALLER" -y --no-modify-path --profile minimal --default-toolchain stable; then
+    if ! run_step 'Instalando Rust y Cargo' sh "$installer" -y --no-modify-path \
+        --profile minimal --default-toolchain stable; then
         printf 'Error: el instalador de rustup no pudo completar la instalación.\n' >&2
         return 1
     fi
 }
 
-ensure_rust() {
-    if activate_rust; then
+rustup_manages_rust() {
+    local rustup_command=$1 compiler builder managed_compiler managed_builder
+    compiler="$(type -P rustc)" && builder="$(type -P cargo)" || return 1
+    if [[ "$compiler" -ef "$rustup_command" && "$builder" -ef "$rustup_command" ]]; then
         return 0
     fi
+    managed_compiler="$(RUSTUP_AUTO_INSTALL_TOOLCHAIN=0 "$rustup_command" which rustc 2>/dev/null)" &&
+        managed_builder="$(RUSTUP_AUTO_INSTALL_TOOLCHAIN=0 "$rustup_command" which cargo 2>/dev/null)" &&
+        [[ ( "$compiler" -ef "$rustup_command" || "$compiler" -ef "$managed_compiler" ) &&
+           ( "$builder" -ef "$rustup_command" || "$builder" -ef "$managed_builder" ) ]]
+}
 
-    local rustup_command response read_prompt
+ensure_rust() {
+    local rustup_command response read_prompt active_rust=0
+    activate_rust && active_rust=1
     rustup_command="$(command -v rustup || true)"
     if [[ -n "$CARGO_BIN_DIR" && -z "$rustup_command" && -x "$CARGO_BIN_DIR/rustup" ]]; then
         rustup_command="$CARGO_BIN_DIR/rustup"
     fi
+    if (( active_rust )) &&
+        { (( offline )) || [[ -z "$rustup_command" ]] || ! rustup_manages_rust "$rustup_command"; }; then
+        return 0
+    fi
+
     if [[ -n "$rustup_command" ]]; then
         RUSTC_COMMAND=("$rustup_command" run stable rustc)
         CARGO_COMMAND=("$rustup_command" run stable cargo)
         if rust_available; then
+            if (( ! offline )); then
+                if ! run_step 'Buscando actualizaciones de Rust y Cargo' "$rustup_command" \
+                    update stable --no-self-update; then
+                    printf 'Aviso: se usará el toolchain estable disponible localmente.\n' >&2
+                fi
+                rust_available || return 1
+            fi
             return 0
         fi
     fi
+    if (( offline )); then
+        printf 'Error: --offline requiere un toolchain compatible ya instalado.\n' >&2
+        return 1
+    fi
 
-    printf 'Para compilar raminfo se necesitan Rust y Cargo %s o posteriores.\n' "$MINIMUM_RUST_VERSION"
+    if (( ! active_rust )); then
+        printf 'Para compilar raminfo se necesitan Rust y Cargo %s o posteriores.\n' "$MINIMUM_RUST_VERSION"
+    fi
     if [[ -n "$rustup_command" ]]; then
         read_prompt='¿Deseas instalar el toolchain estable necesario mediante rustup? [s/N] '
     else
         read_prompt='¿Deseas descargar e instalar Rust mediante el instalador oficial de rustup? [s/N] '
     fi
 
-    if ! read -r -p "$read_prompt" response; then
+    if ! read -r -p "$read_prompt" response && (( ! active_rust )); then
         printf '\nError: no se pudo leer la confirmación. Instalación cancelada.\n' >&2
         return 1
     fi
@@ -234,14 +401,20 @@ ensure_rust() {
         s|si|sí)
             ;;
         *)
+            if (( active_rust )); then
+                RUSTC_COMMAND=(rustc)
+                CARGO_COMMAND=(cargo)
+                rust_available
+                return $?
+            fi
             printf 'Instalación cancelada; no se realizaron cambios.\n'
             exit 0
             ;;
     esac
 
     if [[ -n "$rustup_command" ]]; then
-        printf 'Instalando el toolchain estable con el perfil mínimo...\n'
-        if ! "$rustup_command" toolchain install stable --profile minimal; then
+        if ! run_step 'Descargando el toolchain estable' "$rustup_command" \
+            toolchain install stable --profile minimal --no-self-update; then
             printf 'Error: rustup no pudo instalar el toolchain estable. Comprueba tu conexión y vuelve a intentarlo.\n' >&2
             return 1
         fi
@@ -258,12 +431,19 @@ ensure_rust() {
     fi
 }
 
-ensure_rust || exit 1
+RAMINFO_BUILD_COMMIT=""
+if official_checkout && clean_checkout &&
+    git merge-base --is-ancestor HEAD refs/remotes/origin/main 2>/dev/null; then
+    RAMINFO_BUILD_COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+fi
 
-printf 'Usando %s.\n' "$RUST_VERSION"
-printf 'Compilando raminfo en modo release...\n'
-if ! BINARY="$(
-    "${CARGO_COMMAND[@]}" build --release --locked --target "$RUST_HOST" \
+compile_raminfo() {
+    local flags=()
+    if (( offline )); then
+        flags+=(--offline)
+    fi
+    RAMINFO_BUILD_COMMIT="$RAMINFO_BUILD_COMMIT" RUSTUP_AUTO_INSTALL_TOOLCHAIN=0 \
+        "${CARGO_COMMAND[@]}" build --release --locked "${flags[@]}" --target "$RUST_HOST" \
         --package raminfo --bin raminfo --message-format=json-render-diagnostics |
         jq -nRer --arg manifest "$PROJECT_DIR/Cargo.toml" '
             [inputs | fromjson? | objects
@@ -271,22 +451,33 @@ if ! BINARY="$(
                 | select(.target.name == "raminfo" and .target.kind == ["bin"])
                 | .executable | strings | select(startswith("/"))]
             | select(length == 1) | .[0]
-        '
-)"; then
+        ' >"$WORK_DIR/executable"
+}
+
+ensure_rust || exit 1
+
+printf 'Usando %s.\n' "$RUST_VERSION"
+if ! run_step 'Preparando dependencias y compilando raminfo' compile_raminfo; then
     printf 'Error: falló la compilación o Cargo no informó un único ejecutable de raminfo. No se modificó la instalación existente.\n' >&2
     exit 1
 fi
+BINARY="$(<"$WORK_DIR/executable")"
 
 if [[ ! -f "$BINARY" || ! -x "$BINARY" ]]; then
     printf 'Error: no se encontró un binario ejecutable en %s.\n' "$BINARY" >&2
     exit 1
 fi
-if ! "$BINARY" --help >/dev/null; then
+if ! run_step 'Verificando el ejecutable' "$BINARY" --help; then
     printf 'Error: el binario compilado no pudo arrancar. No se modificó la instalación existente.\n' >&2
     exit 1
 fi
 
 check_destination || exit 1
+if installation_is_current "$BINARY"; then
+    printf 'Raminfo ya está actualizado en %s.\n' "$DESTINATION"
+    exit 0
+fi
+
 select_install_privileges || exit 1
 if [[ ! -d "$INSTALL_DIR" ]]; then
     printf 'Creando el directorio de instalación %s...\n' "$INSTALL_DIR"
@@ -313,12 +504,18 @@ if ! run_privileged install -m 755 -- "$BINARY" "$TEMP_BINARY"; then
     exit 1
 fi
 
-if [[ ! -f "$TEMP_BINARY" || ! -x "$TEMP_BINARY" ]] || ! "$TEMP_BINARY" --help >/dev/null; then
+if [[ ! -f "$TEMP_BINARY" || ! -x "$TEMP_BINARY" ]] ||
+    ! run_step 'Verificando la copia de instalación' "$TEMP_BINARY" --help; then
     printf 'Error: el binario temporal no pudo arrancar. La versión anterior permanece intacta.\n' >&2
     exit 1
 fi
 
 check_destination || exit 1
+if installation_is_current "$TEMP_BINARY"; then
+    printf 'Raminfo ya está actualizado en %s.\n' "$DESTINATION"
+    exit 0
+fi
+
 if ! run_privileged mv -fT -- "$TEMP_BINARY" "$DESTINATION"; then
     printf 'Error: no se pudo completar la instalación. La versión anterior permanece intacta.\n' >&2
     exit 1

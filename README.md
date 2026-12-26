@@ -107,6 +107,7 @@ La memoria total visible para Linux puede ser menor que la capacidad física ins
 - Un sistema **Linux**.
 - Acceso a `/proc/meminfo`.
 - Para el inventario, acceso de lectura a `DMI` y `smbios_entry_point` en `/sys/firmware/dmi/tables/`.
+- `curl` es opcional y habilita la consulta de actualizaciones en una terminal interactiva.
 
 En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administrador. El programa no eleva privilegios por sí mismo.
 
@@ -118,10 +119,11 @@ En muchos sistemas, la tabla DMI solo puede leerse con privilegios de administra
 ### Para el instalador
 
 - **Bash**.
-- Utilidades básicas del sistema: `uname`, `realpath`, `mktemp`, `install`, `mv` con soporte para `-T`, `rm` y `mkdir`.
+- Utilidades básicas del sistema: `uname`, `realpath`, `mktemp`, `install`, `mv` con soporte para `-T`, `rm`, `mkdir`, `cat`, `cmp` y `stat`.
 - `jq` para leer la ruta del ejecutable que informa Cargo.
 - `curl` y `sh` si es necesario descargar e instalar rustup.
 - Conexión a Internet si hay que descargar Rust o si las dependencias de Cargo todavía no están en caché.
+- `git` y conexión con GitHub para `./install.sh --update`.
 - `sudo` solo cuando el usuario no pueda escribir en las rutas de instalación.
 
 ---
@@ -136,14 +138,17 @@ cd raminfo
 ./install.sh
 ```
 
+En una terminal interactiva, un cuadrado naranja animado muestra la etapa en curso. Usa `NO_COLOR=1 ./install.sh` para quitar el color. Con la salida redirigida, el progreso se escribe en texto plano. Si una etapa falla, se muestra el diagnóstico de la herramienta.
+
 El instalador se encarga de todo el proceso:
 
 1. Comprueba que el entorno sea Linux y que las herramientas necesarias estén disponibles.
 2. Desde el directorio del proyecto, busca Rust y Cargo en `PATH` y en el directorio de binarios de Cargo.
-3. Si necesita otra versión, reutiliza el toolchain estable de rustup si está disponible. Pide confirmación antes de descargar un toolchain o instalar rustup.
+3. Si usa el toolchain estable de rustup, comprueba si hay una actualización de Rust y Cargo. Pide confirmación antes de instalar un toolchain que falta o de instalar rustup.
 4. Compila `raminfo` para el sistema local en modo release con el usuario normal y las versiones fijadas en `Cargo.lock`.
 5. Prueba el ejecutable informado por Cargo con `--help`, incluso si se configuró otro directorio de compilación.
-6. Crea `/usr/local/bin` si hace falta, comprueba que arranque la copia preparada y la renombra a `/usr/local/bin/raminfo`.
+6. Compara el binario con la copia instalada. Si coinciden byte por byte, la copia tiene permisos `755` y arranca, termina sin sobrescribirla ni solicitar `sudo`.
+7. Si hace falta instalar o actualizar, prepara una copia temporal, comprueba que arranque y la renombra a `/usr/local/bin/raminfo`.
 
 Al finalizar:
 
@@ -165,6 +170,8 @@ Si Rust o Cargo no están disponibles, el script ofrece instalarlos mediante el 
 
 Cuando el instalador selecciona el toolchain estable, invoca Rust y Cargo mediante `rustup run stable` para esa ejecución. Si rustup ya estaba instalado, se conserva su toolchain predeterminado.
 
+Las ejecuciones en línea comprueban el canal `stable` mediante `rustup update stable --no-self-update` cuando el instalador utiliza un toolchain administrado por rustup. Si la consulta falla, se puede seguir con el toolchain estable local compatible. El Rust proporcionado por la distribución se actualiza con su gestor de paquetes.
+
 ### Privilegios y seguridad del instalador
 
 - Debe ejecutarse como usuario normal: **no debe invocarse con `sudo ./install.sh`**.
@@ -173,19 +180,17 @@ Cuando el instalador selecciona el toolchain estable, invoca Rust y Cargo median
 - La actualización se prepara en un archivo temporal del directorio de destino. El instalador prueba el arranque como usuario normal y publica la copia con `mv -T`.
 - Los temporales se eliminan al terminar, cancelar o producirse un error.
 - No se sobrescriben enlaces simbólicos ni destinos que no sean archivos regulares.
-- No se descargan releases ni se actualiza `raminfo` automáticamente.
+- Solo `./install.sh --update` incorpora nuevos commits de GitHub a la copia local.
 
 ### Actualizar una instalación
 
-Después de actualizar o modificar el código, vuelve a compilar e instalar:
+Puedes volver a ejecutar `./install.sh` después de una interrupción o para comprobar una instalación existente. Cargo aprovecha los artefactos que ya tiene en caché. La versión anterior permanece disponible hasta que la copia nueva supera las comprobaciones y se publica.
 
-```bash
-cd raminfo
-git pull
-./install.sh
-```
+- `./install.sh` compila e instala el código de la copia local.
+- `./install.sh --update` trae `main` desde el repositorio oficial de GitHub y luego compila e instala. La rama local debe ser `main` y estar limpia. Git solo permite avanzar por fast-forward y protege los archivos locales ignorados.
+- `./install.sh --offline` compila la copia local con Rust y las dependencias ya disponibles. Cargo usa su modo offline y el instalador omite las consultas a GitHub y Rustup.
 
-`git pull` solo es necesario cuando quieras incorporar cambios del repositorio remoto. Si ya has actualizado el código por otro medio, basta con volver a ejecutar `./install.sh`.
+Al instalar desde una copia limpia de un commit publicado en `main`, el ejecutable registra ese commit. En una terminal interactiva y como usuario sin privilegios, `raminfo` puede consultar GitHub una vez al día por commit. Si `main` ha avanzado, muestra en `stderr` cómo actualizar. El aviso funciona después del comando y conserva la salida JSON. Usa `RAMINFO_NO_UPDATE_CHECK=1` para desactivar la consulta. Si GitHub o `curl` no están disponibles, el comando local sigue funcionando.
 
 ---
 
