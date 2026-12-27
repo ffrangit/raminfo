@@ -1,20 +1,22 @@
 use std::{borrow::Cow, fmt, io};
 
-/// Escapes terminal control characters in a value before displaying it.
+/// Escape non-printable characters while keeping slot names copyable.
 pub fn escape_terminal_text(value: &str) -> Cow<'_, str> {
-    let needs_escape = value
-        .chars()
-        .any(|character| character.escape_debug().count() > 1);
-    if needs_escape {
-        Cow::Owned(
-            value
-                .chars()
-                .flat_map(|character| character.escape_debug())
-                .collect(),
-        )
-    } else {
-        Cow::Borrowed(value)
+    let mut escaped = String::new();
+    let mut start = 0;
+    for (index, ch) in value.char_indices() {
+        if matches!(ch, '\'' | '"' | '\\') || ch.escape_debug().count() == 1 {
+            continue;
+        }
+        escaped.push_str(&value[start..index]);
+        escaped.extend(ch.escape_debug());
+        start = index + ch.len_utf8();
     }
+    if start == 0 {
+        return Cow::Borrowed(value);
+    }
+    escaped.push_str(&value[start..]);
+    Cow::Owned(escaped)
 }
 
 #[derive(Debug)]
@@ -26,6 +28,7 @@ pub enum RaminfoError {
     InvalidInput(String),
     NotFound(String),
     InvalidData(String),
+    /// Kept for compatibility. Filesystem errors use [Self::Io] with the original error kind.
     PermissionDenied(String),
 }
 

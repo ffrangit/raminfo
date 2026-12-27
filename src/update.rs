@@ -12,9 +12,40 @@ use serde::Deserialize;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
-const HAS_UPDATE: &[u8; 5] = b"ahead";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Check {
+    Pending,
+    Ahead,
+    NoUpdate,
+    Failed,
+}
 
-pub fn notify() {
+impl Check {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Pending => b"",
+            Self::Ahead => b"ahead",
+            Self::NoUpdate => b"current",
+            Self::Failed => b"failed",
+        }
+    }
+
+    fn read(path: &Path) -> Self {
+        let mut bytes = Vec::new();
+        if File::open(path)
+            .and_then(|file| file.take(8).read_to_end(&mut bytes))
+            .is_err()
+        {
+            return Self::Failed;
+        }
+        [Self::Pending, Self::Ahead, Self::NoUpdate]
+            .into_iter()
+            .find(|state| state.bytes() == bytes)
+            .unwrap_or(Self::Failed)
+    }
+}
+
+pub(super) fn notify() {
     let Some(revision) = option_env!("RAMINFO_BUILD_COMMIT").filter(|id| valid_revision(id)) else {
         return;
     };
@@ -33,7 +64,7 @@ pub fn notify() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     if let (Some(cache), Ok(now)) = (cache, now) {
         let day = now.as_secs() / SECONDS_PER_DAY;
-        if check_today(&cache.join("raminfo"), revision, day, remote_is_ahead) {
+        if check_today(&cache.join("raminfo"), revision, day, fetch_update) == Check::Ahead {
             let _ = writeln!(
                 io::stderr().lock(),
                 "Hay una actualización de raminfo. Desde el repositorio, ejecuta ./install.sh --update."
@@ -63,18 +94,18 @@ fn unprivileged(status: &str) -> bool {
     real != 0 && ids.clone().count() == 3 && ids.all(|id| id.parse::<u32>() == Ok(real))
 }
 
-fn check_today(dir: &Path, revision: &str, day: u64, fetch: impl FnOnce(&str) -> bool) -> bool {
+fn check_today(dir: &Path, revision: &str, day: u64, fetch: impl FnOnce(&str) -> Check) -> Check {
     if DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .is_err()
     {
-        return false;
+        return Check::Failed;
     }
 
     let path = dir.join(format!("check-{day}-{revision}"));
-    // Reservar este día antes de consultar evita solicitudes duplicadas entre procesos.
+    // The empty file reserves the daily check, including for older clients.
     match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -83,20 +114,12 @@ fn check_today(dir: &Path, revision: &str, day: u64, fetch: impl FnOnce(&str) ->
     {
         Ok(mut cache) => {
             remove_expired_checks(dir, day);
-            if fetch(revision) {
-                let _ = cache.write_all(HAS_UPDATE);
-                return true;
-            }
-            false
+            let status = fetch(revision);
+            let _ = cache.write_all(status.bytes());
+            status
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let mut status = [0; HAS_UPDATE.len()];
-            File::open(path)
-                .and_then(|mut file| file.read_exact(&mut status))
-                .is_ok()
-                && &status == HAS_UPDATE
-        }
-        Err(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Check::read(&path),
+        Err(_) => Check::Failed,
     }
 }
 
@@ -119,7 +142,7 @@ fn remove_expired_checks(dir: &Path, today: u64) {
     }
 }
 
-fn remote_is_ahead(revision: &str) -> bool {
+fn fetch_update(revision: &str) -> Check {
     // GitHub solo incluye los parches de archivos en la primera página.
     let url = format!(
         "https://api.github.com/repos/ffrangit/raminfo/compare/{revision}...main?per_page=1&page=2"
@@ -149,7 +172,7 @@ fn remote_is_ahead(revision: &str) -> bool {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return false;
+        return Check::Failed;
     };
     let mut response = Vec::new();
     let complete = child.stdout.take().is_some_and(|stdout| {
@@ -162,17 +185,24 @@ fn remote_is_ahead(revision: &str) -> bool {
     if !complete {
         let _ = child.kill();
     }
-    child.wait().is_ok_and(|status| status.success()) && complete && response_is_ahead(&response)
+    if child.wait().is_ok_and(|status| status.success()) && complete {
+        comparison_status(&response)
+    } else {
+        Check::Failed
+    }
 }
 
-fn response_is_ahead(response: &[u8]) -> bool {
+fn comparison_status(response: &[u8]) -> Check {
     #[derive(Deserialize)]
     struct Comparison {
         ahead_by: u64,
         behind_by: u64,
     }
-    serde_json::from_slice::<Comparison>(response)
-        .is_ok_and(|comparison| comparison.ahead_by > 0 && comparison.behind_by == 0)
+    match serde_json::from_slice::<Comparison>(response) {
+        Ok(comparison) if comparison.ahead_by > 0 && comparison.behind_by == 0 => Check::Ahead,
+        Ok(_) => Check::NoUpdate,
+        Err(_) => Check::Failed,
+    }
 }
 
 #[cfg(test)]
@@ -184,13 +214,13 @@ mod tests {
     #[test]
     fn only_a_remote_descendant_is_an_update() {
         for (body, expected) in [
-            (r#"{"ahead_by":1,"behind_by":0}"#, true),
-            (r#"{"ahead_by":0,"behind_by":0}"#, false),
-            (r#"{"ahead_by":0,"behind_by":1}"#, false),
-            (r#"{"ahead_by":1,"behind_by":1}"#, false),
-            (r#"{"message":"rate limit"}"#, false),
+            (r#"{"ahead_by":1,"behind_by":0}"#, Check::Ahead),
+            (r#"{"ahead_by":0,"behind_by":0}"#, Check::NoUpdate),
+            (r#"{"ahead_by":0,"behind_by":1}"#, Check::NoUpdate),
+            (r#"{"ahead_by":1,"behind_by":1}"#, Check::NoUpdate),
+            (r#"{"message":"rate limit"}"#, Check::Failed),
         ] {
-            assert_eq!(response_is_ahead(body.as_bytes()), expected);
+            assert_eq!(comparison_status(body.as_bytes()), expected);
         }
         assert!(valid_revision(REVISION));
         assert!(!valid_revision("main"));
@@ -209,23 +239,32 @@ mod tests {
     }
 
     #[test]
-    fn reserves_one_check_per_day_and_reuses_both_results() {
+    fn reserves_one_check_per_day_and_preserves_failures() {
         let dir = env::temp_dir().join(format!("raminfo-update-{:016x}", fastrand::u64(..)));
-        assert!(check_today(&dir, REVISION, 20, |revision| {
-            assert_eq!(revision, REVISION);
-            assert!(!check_today(&dir, REVISION, 20, |_| panic!(
-                "already checking"
-            )));
-            true
-        }));
-        assert!(check_today(&dir, REVISION, 20, |_| panic!(
-            "already checked"
-        )));
-        assert!(!check_today(&dir, REVISION, 21, |_| false));
-        assert!(!check_today(&dir, REVISION, 21, |_| panic!(
-            "already checked"
-        )));
-        assert!(!dir.join(format!("check-20-{REVISION}")).exists());
+        for (day, expected) in [
+            (20, Check::Ahead),
+            (21, Check::NoUpdate),
+            (22, Check::Failed),
+        ] {
+            let result = check_today(&dir, REVISION, day, |revision| {
+                assert_eq!(revision, REVISION);
+                assert_eq!(
+                    check_today(&dir, REVISION, day, |_| panic!("already checking")),
+                    Check::Pending
+                );
+                expected
+            });
+            assert_eq!(result, expected);
+            assert_eq!(
+                check_today(&dir, REVISION, day, |_| panic!("already checked")),
+                expected
+            );
+            assert_eq!(
+                fs::read(dir.join(format!("check-{day}-{REVISION}"))).unwrap(),
+                expected.bytes()
+            );
+            assert!(!dir.join(format!("check-{}-{REVISION}", day - 1)).exists());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

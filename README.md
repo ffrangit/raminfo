@@ -12,7 +12,7 @@ cd raminfo
 ./install.sh
 ```
 
-La compilación requiere **Rust y Cargo 1.85 o posteriores**. Si faltan, el script ofrece instalarlos mediante rustup. Solo solicita `sudo` si necesita permisos para instalar el ejecutable en `/usr/local/bin/raminfo`.
+La compilación requiere **Rust y Cargo 1.85 o posteriores**. Si faltan, el script ofrece instalarlos mediante rustup. En línea puede actualizar el canal estable de rustup. Solo solicita `sudo` si necesita permisos para instalar el ejecutable en `/usr/local/bin/raminfo`.
 
 ## Uso rápido
 
@@ -43,17 +43,19 @@ Ejecuta `raminfo --watch` como opción independiente en una terminal interactiva
 - `./install.sh --update` descarga e instala los cambios del repositorio oficial. Ejecútalo desde la rama `main` sin cambios locales pendientes.
 - `./install.sh --offline` instala la copia local sin conexión. Requiere Rust y las dependencias en caché.
 
-En una terminal interactiva, `raminfo` puede consultar GitHub mediante `curl` como máximo una vez al día por commit. Desactiva los avisos con `RAMINFO_NO_UPDATE_CHECK=1`. El monitor funciona de forma local.
+En una terminal interactiva, `raminfo` puede consultar GitHub mediante `curl` como máximo una vez al día por commit. Desactiva los avisos con `RAMINFO_NO_UPDATE_CHECK=1`. La ayuda y el monitor funcionan de forma local.
 
 ## Desarrollo
 
-Con Cargo puedes probar el monitor sin instalarlo y ejecutar las verificaciones del proyecto.
+Si usas la biblioteca Rust y tu `match` sobre `Options::parse` solo contempla `Command::Help` y `Command::Run`, añade una rama para `Command::Watch`.
 
 ```bash
 cargo run --locked -- --watch
 cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+Para probar el instalador y la terminal en Linux, ejecuta `cargo build --locked` y luego `python3 -B -m unittest discover -s tests` como usuario normal. Estas pruebas requieren Python 3.11 o posterior y `jq`.
 
 Definí la arquitectura, los requisitos y el diseño de `raminfo`. Usé modelos de IA de forma intensiva para generar código, explorar alternativas y depurar el programa.
 

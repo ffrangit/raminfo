@@ -31,7 +31,7 @@ fn run() -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     match Options::parse(args).map_err(RaminfoError::InvalidInput)? {
-        Command::Help => write_output(io::stdout().lock(), &format!("{}\n", cli::HELP)),
+        Command::Help => return write_output(io::stdout().lock(), &format!("{}\n", cli::HELP)),
         Command::Run(options) => run_report(&options),
         Command::Watch => return watch::run(read_memory_usage),
     }?;
@@ -131,7 +131,8 @@ fn select_modules<'a>(
         .collect();
     if selected.is_empty() {
         return Err(RaminfoError::NotFound(
-            "no se encontraron módulos instalados; usa --all para ver las ranuras vacías".to_owned(),
+            "no se encontraron módulos instalados; usa --all para ver las ranuras vacías"
+                .to_owned(),
         ));
     }
     Ok(selected)
@@ -251,8 +252,7 @@ mod tests {
             ..options
         };
         assert_eq!(
-            select_modules(&modules, &options).unwrap()[0]
-                .locator(),
+            select_modules(&modules, &options).unwrap()[0].locator(),
             Some("DIMM_B1")
         );
         assert!(

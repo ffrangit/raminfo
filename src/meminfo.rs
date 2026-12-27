@@ -3,7 +3,6 @@ use crate::errors::{RaminfoError, Result};
 use serde::Serialize;
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
 pub struct MemoryUsage {
     pub total_bytes: u64,
     pub available_bytes: u64,
@@ -43,9 +42,9 @@ pub fn memory_usage(meminfo: &str) -> Result<MemoryUsage> {
     let available_bytes = available_bytes.ok_or_else(|| missing_field("MemAvailable"))?;
     let swap_total_bytes = swap_total_bytes.ok_or_else(|| missing_field("SwapTotal"))?;
     let swap_free_bytes = swap_free_bytes.ok_or_else(|| missing_field("SwapFree"))?;
-    let used_estimated_bytes = total_bytes.checked_sub(available_bytes).ok_or_else(|| {
-        RaminfoError::InvalidData("MemAvailable supera MemTotal".to_owned())
-    })?;
+    let used_estimated_bytes = total_bytes
+        .checked_sub(available_bytes)
+        .ok_or_else(|| RaminfoError::InvalidData("MemAvailable supera MemTotal".to_owned()))?;
     let swap_used_bytes = swap_total_bytes
         .checked_sub(swap_free_bytes)
         .ok_or_else(|| RaminfoError::InvalidData("SwapFree supera SwapTotal".to_owned()))?;
@@ -86,9 +85,8 @@ fn line_bytes(line: &str, key: &str) -> Result<u64> {
             "{key} no está expresado en kB"
         )));
     }
-    kib.checked_mul(1024).ok_or_else(|| {
-        RaminfoError::InvalidData(format!("{key} excede el rango admitido"))
-    })
+    kib.checked_mul(1024)
+        .ok_or_else(|| RaminfoError::InvalidData(format!("{key} excede el rango admitido")))
 }
 
 #[cfg(test)]
@@ -154,11 +152,7 @@ mod tests {
 
     #[test]
     fn rejects_kib_to_bytes_overflow() {
-        let input = SAMPLE.replacen(
-            "MemTotal: 1048576",
-            "MemTotal: 18446744073709551615",
-            1,
-        );
+        let input = SAMPLE.replacen("MemTotal: 1048576", "MemTotal: 18446744073709551615", 1);
         assert_invalid(&input, "MemTotal excede el rango admitido");
     }
 
@@ -174,10 +168,9 @@ mod tests {
 
     #[test]
     fn accepts_zero_values_and_exactly_zero_usage() {
-        let zero = memory_usage(
-            "MemTotal: 0 kB\nMemAvailable: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
-        )
-        .unwrap();
+        let zero =
+            memory_usage("MemTotal: 0 kB\nMemAvailable: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+                .unwrap();
         assert_eq!(zero.total_bytes, 0);
         assert_eq!(zero.used_estimated_bytes, 0);
         assert_eq!(zero.swap_used_bytes, 0);

@@ -1,48 +1,35 @@
-use raminfo::{dmi, dmi_constants::*, errors::RaminfoError, meminfo, output};
+mod support;
+
+use raminfo::{dmi, dmi_constants, errors::RaminfoError, meminfo, output};
 use std::process::Command;
+use support::*;
 
 const GIB: u64 = 1024 * 1024 * 1024;
-
-fn dmi_record(kind: u8, mut formatted: Vec<u8>, strings: &[&str]) -> Vec<u8> {
-    formatted[0] = kind;
-    formatted[1] = formatted.len() as u8;
-    for string in strings {
-        formatted.extend_from_slice(string.as_bytes());
-        formatted.push(0);
-    }
-    formatted.push(0);
-    if strings.is_empty() {
-        formatted.push(0);
-    }
-    formatted
-}
-
-fn memory_array(handle: u16, usage: u8) -> Vec<u8> {
-    let mut data = vec![0; MIN_MEMORY_ARRAY_LENGTH];
-    data[2..4].copy_from_slice(&handle.to_le_bytes());
-    data[OFFSET_MEMORY_ARRAY_USE] = usage;
-    dmi_record(SmbiosType::MEMORY_ARRAY.0, data, &[])
-}
-
-fn installed_memory_device(array_handle: u16, locator: &str) -> Vec<u8> {
-    let mut data = vec![0; MIN_MEMORY_DEVICE_LENGTH];
-    data[OFFSET_MEMORY_DEVICE_ARRAY_HANDLE..OFFSET_MEMORY_DEVICE_ARRAY_HANDLE + 2]
-        .copy_from_slice(&array_handle.to_le_bytes());
-    data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
-        .copy_from_slice(&8192u16.to_le_bytes());
-    data[OFFSET_MEMORY_DEVICE_LOCATOR] = 1;
-    dmi_record(SmbiosType::MEMORY_DEVICE.0, data, &[locator])
-}
-
-fn end_of_table() -> Vec<u8> {
-    dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[])
-}
 
 fn device_summary(devices: &[dmi::MemoryDevice]) -> Vec<(usize, Option<&str>, bool)> {
     devices
         .iter()
         .map(|device| (device.slot_index(), device.locator(), device.installed()))
         .collect()
+}
+
+#[test]
+fn public_cli_commands_can_be_matched_exhaustively() {
+    use raminfo::cli::{Command, Options};
+
+    fn action(args: &[&str]) -> &'static str {
+        match Options::parse(args.iter().map(|arg| arg.to_string())).unwrap() {
+            Command::Help => "help",
+            Command::Run(options) if options.usage => "usage",
+            Command::Run(_) => "inventory",
+            Command::Watch => "watch",
+        }
+    }
+
+    assert_eq!(action(&["--help"]), "help");
+    assert_eq!(action(&["--usage"]), "usage");
+    assert_eq!(action(&["--slot", "--watch"]), "inventory");
+    assert_eq!(action(&["--watch"]), "watch");
 }
 
 #[test]
@@ -71,14 +58,19 @@ fn dmi_fixture_preserves_module_order_types_and_indices() {
         dmi::memory_devices(include_bytes!("fixtures/dmi_table.bin")).expect("parse DMI fixture");
     assert_eq!(
         device_summary(&devices),
-        vec![
-            (1, Some("DIMM_A1"), true),
-            (2, Some("DIMM_B1"), false),
-        ]
+        vec![(1, Some("DIMM_A1"), true), (2, Some("DIMM_B1"), false),]
     );
-    assert_eq!(devices.iter().filter(|device| device.installed()).count(), 1);
-    assert_eq!(devices.iter().filter(|device| !device.installed()).count(), 1);
+    assert_eq!(
+        devices.iter().filter(|device| device.installed()).count(),
+        1
+    );
+    assert_eq!(
+        devices.iter().filter(|device| !device.installed()).count(),
+        1
+    );
 
+    assert_eq!(devices[0].bank_locator(), Some("BANK 0"));
+    assert_eq!(devices[1].bank_locator(), None);
     let installed = match &devices[0] {
         dmi::MemoryDevice::Installed(module) => module,
         dmi::MemoryDevice::Empty(_) => panic!("expected installed module"),
@@ -172,6 +164,10 @@ fn meminfo_fixture_produces_usage_text_and_json_reports() {
     assert!(text.contains("Swap libre: 3.00 GiB"));
     assert!(text.contains("Swap usada: 1.00 GiB"));
 
+    let library = serde_json::json!(&usage);
+    assert_eq!(library["total_bytes"], usage.total_bytes);
+    assert!(library.get("total_system_bytes").is_none());
+
     let json = output::usage_json_report(&usage);
     let value: serde_json::Value = serde_json::from_str(&json).expect("valid usage JSON");
     let expected = serde_json::json!({
@@ -187,8 +183,8 @@ fn meminfo_fixture_produces_usage_text_and_json_reports() {
 
 #[test]
 fn mixed_slots_preserve_order_and_exclude_devices_without_system_array() {
-    let devices = dmi::memory_devices(include_bytes!("fixtures/mixed_slots.bin"))
-        .expect("parse mixed slots");
+    let devices =
+        dmi::memory_devices(include_bytes!("fixtures/mixed_slots.bin")).expect("parse mixed slots");
     assert_eq!(
         device_summary(&devices),
         vec![
@@ -197,9 +193,19 @@ fn mixed_slots_preserve_order_and_exclude_devices_without_system_array() {
             (3, Some("Slot3"), false),
         ]
     );
-    assert_eq!(devices.iter().filter(|device| device.installed()).count(), 1);
-    assert_eq!(devices.iter().filter(|device| !device.installed()).count(), 2);
-    assert!(!devices.iter().any(|device| device.locator() == Some("Slot4")));
+    assert_eq!(
+        devices.iter().filter(|device| device.installed()).count(),
+        1
+    );
+    assert_eq!(
+        devices.iter().filter(|device| !device.installed()).count(),
+        2
+    );
+    assert!(
+        !devices
+            .iter()
+            .any(|device| device.locator() == Some("Slot4"))
+    );
 
     let dmi::MemoryDevice::Installed(module) = &devices[0] else {
         panic!("expected installed module in Slot1");
@@ -209,7 +215,7 @@ fn mixed_slots_preserve_order_and_exclude_devices_without_system_array() {
 
 #[test]
 fn memory_device_without_double_nul_terminator_returns_invalid_data() {
-    let mut table = memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0);
+    let mut table = memory_array(1, dmi_constants::MemoryArrayUse::SYSTEM_MEMORY.0);
     table.extend(installed_memory_device(1, "DIMM_A1"));
     table.pop();
 
@@ -219,17 +225,20 @@ fn memory_device_without_double_nul_terminator_returns_invalid_data() {
 
 #[test]
 fn multiple_system_arrays_preserve_module_order_types_and_indices() {
-    let devices = dmi::memory_devices(include_bytes!("fixtures/multi_array.bin"))
-        .expect("parse multi-array");
+    let devices =
+        dmi::memory_devices(include_bytes!("fixtures/multi_array.bin")).expect("parse multi-array");
     assert_eq!(
         device_summary(&devices),
-        vec![
-            (1, Some("DIMM_A1"), true),
-            (2, Some("DIMM_B1"), true),
-        ]
+        vec![(1, Some("DIMM_A1"), true), (2, Some("DIMM_B1"), true),]
     );
-    assert_eq!(devices.iter().filter(|device| device.installed()).count(), 2);
-    assert_eq!(devices.iter().filter(|device| !device.installed()).count(), 0);
+    assert_eq!(
+        devices.iter().filter(|device| device.installed()).count(),
+        2
+    );
+    assert_eq!(
+        devices.iter().filter(|device| !device.installed()).count(),
+        0
+    );
 
     let [
         dmi::MemoryDevice::Installed(first),
@@ -259,7 +268,8 @@ fn executable_help_succeeds_and_documents_usage() {
     assert!(stdout.contains("Uso: raminfo"));
     assert!(stdout.contains("--usage"));
     assert!(stdout.contains("--watch"));
-    assert!(stdout.contains("--slot NOMBRE"));
+    assert!(stdout.contains("  --slot NOMBRE"));
+    assert!(stdout.contains("El nombre se toma literalmente"));
 }
 
 #[test]

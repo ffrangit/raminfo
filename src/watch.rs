@@ -2,6 +2,10 @@ use std::{
     collections::VecDeque,
     env,
     io::{self, IsTerminal},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -25,11 +29,16 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    flag,
+};
+
 const INTERVAL: Duration = Duration::from_secs(1);
 const WINDOW: Duration = Duration::from_secs(60);
 const EXIT_KEYS: &str = "q/Esc/Ctrl+C Salir";
 
-pub fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
+pub(super) fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
     let stdout = io::stdout();
     if !stdout.is_terminal() || !io::stdin().is_terminal() {
         return Err(RaminfoError::InvalidInput(
@@ -39,6 +48,10 @@ pub fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
 
     let mut monitor = Monitor::start(&mut read_usage)?;
     let colors = env::var_os("NO_COLOR").is_none();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM, SIGHUP] {
+        flag::register(signal, Arc::clone(&shutdown))?;
+    }
     let _session = TerminalSession::enter()?;
     // Register for resize events before drawing the first frame.
     event::poll(Duration::ZERO)?;
@@ -46,9 +59,11 @@ pub fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
 
     let mut next_sample = monitor.observed_at + INTERVAL;
     terminal.draw(|frame| render(frame, &monitor, colors))?;
-    loop {
+    while !shutdown.load(Ordering::Relaxed) {
+        // Bound signal latency even when the terminal is idle.
+        let wait = next_sample.saturating_duration_since(Instant::now());
         let mut redraw = false;
-        if event::poll(next_sample.saturating_duration_since(Instant::now()))? {
+        if event::poll(wait.min(Duration::from_millis(100)))? {
             match event::read()? {
                 Event::Key(key) if is_exit_key(key) => return Ok(()),
                 Event::Resize(..) => redraw = true,
@@ -70,6 +85,7 @@ pub fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
             terminal.draw(|frame| render(frame, &monitor, colors))?;
         }
     }
+    Ok(())
 }
 
 fn is_exit_key(key: KeyEvent) -> bool {
@@ -100,9 +116,11 @@ impl Drop for TerminalSession {
     }
 }
 
+type HistoryPoint = (f64, Option<f64>);
+
 struct Sample {
     at: Instant,
-    ram: f64,
+    ram: Option<f64>,
     swap: Option<f64>,
 }
 
@@ -110,27 +128,25 @@ struct Monitor {
     latest: MemoryUsage,
     samples: VecDeque<Sample>,
     observed_at: Instant,
-    stale: bool,
 }
 
 impl Monitor {
     fn start(read_usage: impl FnOnce() -> Result<MemoryUsage>) -> Result<Self> {
         let latest = read_usage()?;
         let observed_at = Instant::now();
-        let samples = VecDeque::from([Sample::new(observed_at, &latest)]);
+        let samples = VecDeque::from([Sample::new(observed_at, Some(&latest))]);
         Ok(Self {
             latest,
             samples,
             observed_at,
-            stale: false,
         })
     }
 
     fn refresh(&mut self, now: Instant, reading: Result<MemoryUsage>) {
         self.observed_at = now;
-        self.stale = reading.is_err();
+        self.samples
+            .push_back(Sample::new(now, reading.as_ref().ok()));
         if let Ok(usage) = reading {
-            self.samples.push_back(Sample::new(now, &usage));
             self.latest = usage;
         }
         while self
@@ -142,23 +158,29 @@ impl Monitor {
         }
     }
 
-    fn points(&self, percent: impl Fn(&Sample) -> Option<f64>) -> Vec<(f64, f64)> {
+    fn stale(&self) -> bool {
         self.samples
-            .iter()
-            .filter_map(|sample| {
-                let age = self.observed_at.duration_since(sample.at).as_secs_f64();
-                Some((-age, percent(sample)?))
-            })
-            .collect()
+            .back()
+            .is_none_or(|sample| sample.ram.is_none())
+    }
+
+    fn points(
+        &self,
+        percent: impl Fn(&Sample) -> Option<f64>,
+    ) -> impl Iterator<Item = HistoryPoint> {
+        self.samples.iter().map(move |sample| {
+            let age = self.observed_at.duration_since(sample.at).as_secs_f64();
+            (-age, percent(sample))
+        })
     }
 }
 
 impl Sample {
-    fn new(at: Instant, usage: &MemoryUsage) -> Self {
+    fn new(at: Instant, usage: Option<&MemoryUsage>) -> Self {
         Self {
             at,
-            ram: percent(usage.used_estimated_bytes, usage.total_bytes),
-            swap: swap_percent(usage),
+            ram: usage.map(|u| percent(u.used_estimated_bytes, u.total_bytes)),
+            swap: usage.and_then(swap_percent),
         }
     }
 }
@@ -175,24 +197,28 @@ fn swap_percent(usage: &MemoryUsage) -> Option<f64> {
     (usage.swap_total_bytes != 0).then(|| percent(usage.swap_used_bytes, usage.swap_total_bytes))
 }
 
-struct Panel<'a> {
+struct Panel<'a, I> {
     title: &'a str,
     accent: Color,
     figures: [(&'a str, u64); 3],
     usage: Option<f64>,
-    points: Vec<(f64, f64)>,
+    points: I,
 }
 
 fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
     let area = frame.area();
     let mut footer = vec![Line::from(EXIT_KEYS)];
-    if monitor.stale {
+    if monitor.stale() {
         if area.width >= 44 {
             footer[0] = Line::from(format!("{EXIT_KEYS}  ·  Datos desactualizados"));
         } else if area.height >= 4 {
             footer.push(Line::from("Datos desactualizados"));
         } else {
-            footer[0] = Line::from(format!("{EXIT_KEYS} · Obsoleto"));
+            footer[0] = Line::from(if area.width >= 18 {
+                "q · Sin actualizar"
+            } else {
+                "q · Error"
+            });
         }
     }
 
@@ -220,7 +246,7 @@ fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
                 ("Uso estimado", usage.used_estimated_bytes),
             ],
             usage: Some(percent(usage.used_estimated_bytes, usage.total_bytes)),
-            points: monitor.points(|sample| Some(sample.ram)),
+            points: monitor.points(|sample| sample.ram),
         },
     );
     render_panel(
@@ -240,7 +266,11 @@ fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
     );
 }
 
-fn render_panel(frame: &mut Frame<'_>, area: Rect, panel: Panel<'_>) {
+fn render_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    panel: Panel<'_, impl Iterator<Item = HistoryPoint>>,
+) {
     if area.is_empty() {
         return;
     }
@@ -313,35 +343,53 @@ fn render_panel(frame: &mut Frame<'_>, area: Rect, panel: Panel<'_>) {
         plot.x += (plot.width - width) / 2;
         plot.width = width;
         plot.height = plot.height.min((width - 4) / 2);
-        render_history(frame, plot, &panel.points, style);
+        render_history(frame, plot, panel.points, style);
     }
 }
 
-fn history_columns(points: &[(f64, f64)], width: u16) -> Vec<Option<f64>> {
-    let mut columns = vec![None; usize::from(width)];
+#[derive(Clone, Copy, Default)]
+struct Column {
+    peak: Option<f64>,
+    starts_segment: bool,
+}
+
+fn history_columns(points: impl IntoIterator<Item = HistoryPoint>, width: u16) -> Vec<Column> {
+    let mut columns = vec![Column::default(); usize::from(width)];
     let mut previous = None;
-    for &(time, usage) in points {
-        // Reservar el extremo derecho para la lectura actual.
+    for (time, usage) in points {
+        let Some(usage) = usage else {
+            previous = None;
+            continue;
+        };
+        // Reserve the rightmost column for the current reading.
         let age = -time * f64::from(width - 1) / WINDOW.as_secs_f64();
         let x = usize::from(width - 1) - age.ceil() as usize;
 
-        // Unir solo lecturas consecutivas. Un fallo o una pausa deja un hueco.
         if let Some((last_time, last_x, last_usage)) = previous {
-            if x > last_x + 1 && time - last_time <= INTERVAL.as_secs_f64() * 1.5 {
+            if time - last_time > INTERVAL.as_secs_f64() * 1.5 {
+                // A missing reading may not span a whole column.
+                columns[x].starts_segment = true;
+            } else if x > last_x + 1 {
                 for (i, column) in columns[last_x + 1..x].iter_mut().enumerate() {
                     let progress = (i + 1) as f64 / (x - last_x) as f64;
-                    *column = Some(last_usage + (usage - last_usage) * progress);
+                    column.peak = Some(last_usage + (usage - last_usage) * progress);
                 }
             }
+        } else {
+            columns[x].starts_segment = true;
         }
-        // Si varias lecturas comparten una columna, conservar el pico.
-        columns[x] = Some(usage.max(columns[x].unwrap_or(usage)));
+        columns[x].peak = Some(usage.max(columns[x].peak.unwrap_or(usage)));
         previous = Some((time, x, usage));
     }
     columns
 }
 
-fn render_history(frame: &mut Frame<'_>, area: Rect, points: &[(f64, f64)], style: Style) {
+fn render_history(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    points: impl IntoIterator<Item = HistoryPoint>,
+    style: Style,
+) {
     let block = Block::bordered()
         .border_style(style)
         .title_bottom(" −60 s ")
@@ -364,8 +412,11 @@ fn render_history(frame: &mut Frame<'_>, area: Rect, points: &[(f64, f64)], styl
     let fill = style.add_modifier(Modifier::DIM);
     let columns = history_columns(points, graph.width);
     let mut previous_y = None;
-    for (i, &usage) in columns.iter().enumerate() {
-        let Some(usage) = usage else {
+    for (i, column) in columns.iter().enumerate() {
+        if column.starts_segment {
+            previous_y = None;
+        }
+        let Some(usage) = column.peak else {
             previous_y = None;
             continue;
         };
@@ -374,10 +425,9 @@ fn render_history(frame: &mut Frame<'_>, area: Rect, points: &[(f64, f64)], styl
         let last = previous_y.unwrap_or(y);
         let next = columns
             .get(i + 1)
-            .copied()
-            .flatten()
-            .map(row_at)
-            .unwrap_or(y);
+            .filter(|column| !column.starts_segment)
+            .and_then(|column| column.peak)
+            .map_or(y, row_at);
         let slope = match y.cmp(&last) {
             std::cmp::Ordering::Less if next > y => '^',
             std::cmp::Ordering::Less => '/',
@@ -410,8 +460,14 @@ mod tests {
     #[test]
     fn starts_with_one_real_sample_and_propagates_initial_errors() {
         let monitor = Monitor::start(|| reading(512, 1024, 768)).unwrap();
-        assert_eq!(monitor.points(|sample| Some(sample.ram)), [(0.0, 50.0)]);
-        assert_eq!(monitor.points(|sample| sample.swap), [(0.0, 25.0)]);
+        assert_eq!(
+            monitor.points(|sample| sample.ram).collect::<Vec<_>>(),
+            [(0.0, Some(50.0))]
+        );
+        assert_eq!(
+            monitor.points(|sample| sample.swap).collect::<Vec<_>>(),
+            [(0.0, Some(25.0))]
+        );
 
         let Err(error) = Monitor::start(|| memory_usage("")) else {
             panic!("se esperaba un error en la primera lectura");
@@ -425,26 +481,32 @@ mod tests {
         let start = monitor.observed_at;
 
         monitor.refresh(start + INTERVAL, memory_usage(""));
-        assert!(monitor.stale);
+        assert!(monitor.stale());
         assert_eq!(monitor.latest.available_bytes, 512 * 1024);
-        assert_eq!(monitor.points(|sample| Some(sample.ram)), [(-1.0, 50.0)]);
+        assert_eq!(
+            monitor.points(|sample| sample.ram).collect::<Vec<_>>(),
+            [(-1.0, Some(50.0)), (0.0, None)]
+        );
 
         monitor.refresh(start + 2 * INTERVAL, reading(256, 1024, 0));
-        assert!(!monitor.stale);
+        assert!(!monitor.stale());
         assert_eq!(monitor.latest.available_bytes, 256 * 1024);
         assert_eq!(
-            monitor.points(|sample| Some(sample.ram)),
-            [(-2.0, 50.0), (0.0, 75.0)]
+            monitor.points(|sample| sample.ram).collect::<Vec<_>>(),
+            [(-2.0, Some(50.0)), (-1.0, None), (0.0, Some(75.0))]
         );
         assert_eq!(
-            monitor.points(|sample| sample.swap),
-            [(-2.0, 25.0), (0.0, 100.0)]
+            monitor.points(|sample| sample.swap).collect::<Vec<_>>(),
+            [(-2.0, Some(25.0)), (-1.0, None), (0.0, Some(100.0))]
         );
 
         monitor.refresh(start + WINDOW, memory_usage(""));
-        assert_eq!(monitor.points(|sample| Some(sample.ram)), [(-58.0, 75.0)]);
+        assert_eq!(
+            monitor.points(|sample| sample.ram).collect::<Vec<_>>(),
+            [(-59.0, None), (-58.0, Some(75.0)), (0.0, None)]
+        );
         monitor.refresh(start + WINDOW + 2 * INTERVAL, memory_usage(""));
-        assert!(monitor.samples.is_empty());
+        assert!(monitor.samples.iter().all(|sample| sample.ram.is_none()));
         assert_eq!(monitor.latest.available_bytes, 256 * 1024);
     }
 
@@ -489,12 +551,45 @@ mod tests {
     #[test]
     fn history_interpolates_neighbors_leaves_gaps_and_preserves_peaks() {
         let points = [(-4.0, 0.0), (-3.0, 80.0), (-1.0, 25.0), (0.0, 50.0)];
-        let wide = history_columns(&points, 121);
+        let peaks = |width| {
+            history_columns(points.map(|(time, usage)| (time, Some(usage))), width)
+                .into_iter()
+                .map(|column| column.peak)
+                .collect::<Vec<_>>()
+        };
+        let wide = peaks(121);
         assert!(wide[..112].iter().all(Option::is_none));
         assert_eq!(wide[112..115], [Some(0.0), Some(40.0), Some(80.0)]);
         assert_eq!(wide[115..118], [None; 3]);
         assert_eq!(wide[118..], [Some(25.0), Some(37.5), Some(50.0)]);
-        assert_eq!(history_columns(&points, 6)[4..], [Some(80.0), Some(50.0)]);
+        assert_eq!(peaks(6)[4..], [Some(80.0), Some(50.0)]);
+    }
+
+    #[test]
+    fn missing_reading_breaks_the_ridge_even_in_neighboring_columns() {
+        let mut monitor = Monitor::start(|| reading(0, 1024, 1024)).unwrap();
+        let start = monitor.observed_at;
+        monitor.refresh(start + INTERVAL, memory_usage(""));
+        let (tiny, _) = dashboard(&monitor, 20, 3, false);
+        assert!(tiny[2].contains("q") && tiny[2].contains("Sin actualizar"));
+        monitor.refresh(start + 2 * INTERVAL, reading(1024, 1024, 0));
+        for (width, height) in [(90, 24), (100, 25), (52, 25), (280, 80)] {
+            let (rows, _) = dashboard(&monitor, width, height, false);
+            let screen = rows.join("\n");
+            assert_eq!(screen.matches('_').count(), 4);
+            assert!(!screen.contains('|'));
+        }
+    }
+
+    #[test]
+    fn delayed_sample_does_not_hide_a_failed_reading() {
+        let mut monitor = Monitor::start(|| reading(0, 1024, 1024)).unwrap();
+        let start = monitor.observed_at;
+        monitor.refresh(start + Duration::from_millis(1700), reading(0, 1024, 1024));
+        monitor.refresh(start + 2 * INTERVAL, memory_usage(""));
+        monitor.refresh(start + 3 * INTERVAL, reading(1024, 1024, 0));
+        let (rows, _) = dashboard(&monitor, 90, 24, false);
+        assert!(!rows.join("\n").contains('|'));
     }
 
     #[test]
@@ -518,7 +613,11 @@ mod tests {
     #[test]
     fn narrow_dashboard_keeps_figures_exit_keys_and_no_swap_status() {
         let mut monitor = Monitor::start(|| reading(512, 0, 0)).unwrap();
-        assert!(monitor.points(|sample| sample.swap).is_empty());
+        assert!(
+            monitor
+                .points(|sample| sample.swap)
+                .all(|(_, usage)| usage.is_none())
+        );
 
         let (rows, colors) = dashboard(&monitor, 34, 7, true);
         assert!(rows[0].contains("RAM") && rows[0].contains("1.00 MiB"));

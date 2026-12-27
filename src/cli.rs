@@ -8,6 +8,7 @@ pub struct Options {
     pub usage: bool,
 }
 
+/// Parsed CLI action. Callers matching only Help and Run must also handle Watch.
 pub enum Command {
     Help,
     Run(Options),
@@ -22,6 +23,7 @@ impl Options {
         Ok(())
     }
 
+    /// Parse arguments without the program name. The token after `--slot` is literal.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
         let mut options = Self::default();
         let mut watch = false;
@@ -64,17 +66,18 @@ impl Options {
     }
 }
 
-pub const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]\n\
-     raminfo --usage [--json]\n\
-     raminfo --watch\n\
-\n\
-Opciones:\n\
-  --json          Muestra la salida como JSON.\n\
-  --slot NOMBRE   Muestra la ranura indicada (sin distinguir mayúsculas ASCII).\n\
-  --all           Incluye las ranuras vacías.\n\
-  --usage         Muestra el uso actual de RAM y swap sin requerir SMBIOS.\n\
-  --watch         Monitoriza RAM y swap cada segundo sin sudo.\n\
-                  Sal con q, Esc o Ctrl+C.\n\
+pub const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]
+     raminfo --usage [--json]
+     raminfo --watch
+
+Opciones:
+  --json          Muestra la salida como JSON.
+  --slot NOMBRE   Muestra la ranura indicada (sin distinguir mayúsculas ASCII).
+                  El nombre se toma literalmente, incluso si empieza con guion.
+  --all           Incluye las ranuras vacías.
+  --usage         Muestra el uso actual de RAM y swap sin requerir SMBIOS.
+  --watch         Monitoriza RAM y swap cada segundo sin sudo.
+                  Sal con q, Esc o Ctrl+C.
   -h, --help      Muestra esta ayuda.";
 
 #[cfg(test)]

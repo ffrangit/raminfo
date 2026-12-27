@@ -3,24 +3,29 @@ use std::{borrow::Cow, fmt::Write};
 use crate::dmi::MemoryDevice;
 use crate::errors::escape_terminal_text;
 use crate::meminfo::MemoryUsage;
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
 struct JsonReport<'a> {
     total_system_bytes: u64,
     modules: &'a [&'a MemoryDevice],
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-struct JsonUsageReport {
-    total_system_bytes: u64,
-    available_bytes: u64,
-    used_estimated_bytes: u64,
-    swap_total_bytes: u64,
-    swap_free_bytes: u64,
-    swap_used_bytes: u64,
+// The CLI uses total_system_bytes, while the library exposes total_bytes.
+struct JsonUsageReport<'a>(&'a MemoryUsage);
+
+impl Serialize for JsonUsageReport<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let usage = self.0;
+        let mut report = serializer.serialize_struct("JsonUsageReport", 6)?;
+        report.serialize_field("total_system_bytes", &usage.total_bytes)?;
+        report.serialize_field("available_bytes", &usage.available_bytes)?;
+        report.serialize_field("used_estimated_bytes", &usage.used_estimated_bytes)?;
+        report.serialize_field("swap_total_bytes", &usage.swap_total_bytes)?;
+        report.serialize_field("swap_free_bytes", &usage.swap_free_bytes)?;
+        report.serialize_field("swap_used_bytes", &usage.swap_used_bytes)?;
+        report.end()
+    }
 }
 
 pub fn usage_text_report(usage: &MemoryUsage) -> String {
@@ -62,14 +67,7 @@ pub fn usage_text_report(usage: &MemoryUsage) -> String {
 }
 
 pub fn usage_json_report(usage: &MemoryUsage) -> String {
-    let report = JsonUsageReport {
-        total_system_bytes: usage.total_bytes,
-        available_bytes: usage.available_bytes,
-        used_estimated_bytes: usage.used_estimated_bytes,
-        swap_total_bytes: usage.swap_total_bytes,
-        swap_free_bytes: usage.swap_free_bytes,
-        swap_used_bytes: usage.swap_used_bytes,
-    };
+    let report = JsonUsageReport(usage);
     serde_json::to_string_pretty(&report)
         .expect("la serialización del informe de uso a JSON no debería fallar")
 }
@@ -326,6 +324,12 @@ mod tests {
         assert!(!escaped.contains('\n'));
         assert!(!escaped.contains('\r'));
         assert_eq!(escape_terminal_text("Memória"), "Memória");
+        let slot = r#"DIMM'A\B "0""#;
+        assert_eq!(escape_terminal_text(slot), slot);
+        assert_eq!(
+            escape_terminal_text(&format!("{slot}\n")),
+            format!(r"{slot}\n")
+        );
     }
 
     #[test]

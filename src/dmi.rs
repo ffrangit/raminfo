@@ -14,14 +14,14 @@ pub const DMI_TABLE: &str = "/sys/firmware/dmi/tables/DMI";
 pub const SMBIOS_ENTRY_POINT: &str = "/sys/firmware/dmi/tables/smbios_entry_point";
 const MAX_DMI_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone, Serialize)]
+#[serde(untagged)]
 pub enum MemoryDevice {
     Installed(InstalledModule),
     Empty(EmptySlot),
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub struct InstalledModule {
     pub slot_index: usize,
     #[serde(rename = "slot")]
@@ -49,7 +49,6 @@ pub struct InstalledModule {
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub struct EmptySlot {
     pub slot_index: usize,
     #[serde(rename = "slot")]
@@ -73,7 +72,6 @@ impl MemoryDevice {
         }
     }
 
-    #[allow(dead_code)]
     pub fn bank_locator(&self) -> Option<&str> {
         match self {
             MemoryDevice::Installed(m) => m.bank_locator.as_deref(),
@@ -83,18 +81,6 @@ impl MemoryDevice {
 
     pub fn installed(&self) -> bool {
         matches!(self, MemoryDevice::Installed(_))
-    }
-}
-
-impl Serialize for MemoryDevice {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            MemoryDevice::Installed(m) => m.serialize(serializer),
-            MemoryDevice::Empty(m) => m.serialize(serializer),
-        }
     }
 }
 
@@ -260,14 +246,9 @@ fn parse_memory_devices(table: &[u8], boundary: TableBoundary) -> Result<Vec<Mem
             if structure.formatted.len() < MIN_MEMORY_DEVICE_LENGTH {
                 return Err(invalid_table());
             }
-            if structure.formatted.len() > OFFSET_MEMORY_DEVICE_TYPE
-                && structure.formatted[OFFSET_MEMORY_DEVICE_TYPE] != LOGICAL_MEMORY_TYPE
-            {
-                let array_handle = read_u16(
-                    structure.formatted,
-                    OFFSET_MEMORY_DEVICE_ARRAY_HANDLE,
-                )
-                .ok_or_else(invalid_table)?;
+            if structure.formatted[OFFSET_MEMORY_DEVICE_TYPE] != LOGICAL_MEMORY_TYPE {
+                let array_handle = read_u16(structure.formatted, OFFSET_MEMORY_DEVICE_ARRAY_HANDLE)
+                    .ok_or_else(invalid_table)?;
                 devices.push((array_handle, structure.formatted, structure.strings));
             }
         }
@@ -309,7 +290,10 @@ fn invalid_table() -> RaminfoError {
 fn parse_memory_device(data: &[u8], strings: &[u8], slot_index: usize) -> MemoryDevice {
     let installed = read_u16(data, OFFSET_MEMORY_DEVICE_SIZE) != Some(0);
     let locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_LOCATOR).copied(), strings);
-    let bank_locator = dmi_string(data.get(OFFSET_MEMORY_DEVICE_BANK_LOCATOR).copied(), strings);
+    let bank_locator = dmi_string(
+        data.get(OFFSET_MEMORY_DEVICE_BANK_LOCATOR).copied(),
+        strings,
+    );
 
     if !installed {
         return MemoryDevice::Empty(EmptySlot {
@@ -335,14 +319,8 @@ fn parse_memory_device(data: &[u8], strings: &[u8], slot_index: usize) -> Memory
             data.get(OFFSET_MEMORY_DEVICE_MANUFACTURER).copied(),
             strings,
         ),
-        part_number: dmi_string(
-            data.get(OFFSET_MEMORY_DEVICE_PART_NUMBER).copied(),
-            strings,
-        ),
-        serial_number: dmi_string(
-            data.get(OFFSET_MEMORY_DEVICE_SERIAL).copied(),
-            strings,
-        ),
+        part_number: dmi_string(data.get(OFFSET_MEMORY_DEVICE_PART_NUMBER).copied(), strings),
+        serial_number: dmi_string(data.get(OFFSET_MEMORY_DEVICE_SERIAL).copied(), strings),
         size_bytes: module_size_bytes(data),
         ranks: data
             .get(OFFSET_MEMORY_DEVICE_RANKS)
@@ -362,7 +340,10 @@ fn parse_memory_device(data: &[u8], strings: &[u8], slot_index: usize) -> Memory
         ),
         min_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_MIN_VOLTAGE)),
         max_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_MAX_VOLTAGE)),
-        configured_voltage_mv: known_voltage(read_u16(data, OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE)),
+        configured_voltage_mv: known_voltage(read_u16(
+            data,
+            OFFSET_MEMORY_DEVICE_CONFIGURED_VOLTAGE,
+        )),
     })
 }
 
@@ -387,8 +368,7 @@ pub fn read_structure_length(header: &[u8]) -> Result<usize> {
     if header.len() < 4 {
         return Err(invalid_table());
     }
-    let length = header.get(1).copied().ok_or_else(invalid_table)?;
-    Ok(usize::from(length))
+    Ok(usize::from(header[1]))
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
@@ -418,8 +398,9 @@ fn module_size_bytes(data: &[u8]) -> Option<u64> {
 fn memory_speed(data: &[u8], offset: usize, extended_offset: usize) -> Option<u32> {
     match read_u16(data, offset)? {
         0 => None,
-        0xffff => read_u32(data, extended_offset)
-            .filter(|speed| (0xffff..0x8000_0000).contains(speed)),
+        0xffff => {
+            read_u32(data, extended_offset).filter(|speed| (0xffff..0x8000_0000).contains(speed))
+        }
         speed => Some(u32::from(speed)),
     }
 }
@@ -428,40 +409,7 @@ fn memory_speed(data: &[u8], offset: usize, extended_offset: usize) -> Option<u3
 mod tests {
     use super::*;
 
-    fn dmi_record(kind: u8, mut formatted: Vec<u8>, strings: &[&str]) -> Vec<u8> {
-        formatted[0] = kind;
-        formatted[1] = formatted.len() as u8;
-        for string in strings {
-            formatted.extend_from_slice(string.as_bytes());
-            formatted.push(0);
-        }
-        formatted.push(0);
-        if strings.is_empty() {
-            formatted.push(0);
-        }
-        formatted
-    }
-
-    fn memory_array(handle: u16, usage: u8) -> Vec<u8> {
-        let mut data = vec![0; MIN_MEMORY_ARRAY_LENGTH];
-        data[2..4].copy_from_slice(&handle.to_le_bytes());
-        data[OFFSET_MEMORY_ARRAY_USE] = usage;
-        dmi_record(SmbiosType::MEMORY_ARRAY.0, data, &[])
-    }
-
-    fn installed_memory_device(array_handle: u16, locator: &str) -> Vec<u8> {
-        let mut data = vec![0; MIN_MEMORY_DEVICE_LENGTH];
-        data[OFFSET_MEMORY_DEVICE_ARRAY_HANDLE..OFFSET_MEMORY_DEVICE_ARRAY_HANDLE + 2]
-            .copy_from_slice(&array_handle.to_le_bytes());
-        data[OFFSET_MEMORY_DEVICE_SIZE..OFFSET_MEMORY_DEVICE_SIZE + 2]
-            .copy_from_slice(&8192u16.to_le_bytes());
-        data[OFFSET_MEMORY_DEVICE_LOCATOR] = 1;
-        dmi_record(SmbiosType::MEMORY_DEVICE.0, data, &[locator])
-    }
-
-    fn end_of_table() -> Vec<u8> {
-        dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[])
-    }
+    use crate::support::*;
 
     #[test]
     fn parses_modules_and_empty_socket() {
@@ -547,10 +495,15 @@ mod tests {
         let mut data = vec![0; 0x5c];
         data[OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED..OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED + 2]
             .copy_from_slice(&0xffffu16.to_le_bytes());
-        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
+        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
             .copy_from_slice(&70000u32.to_le_bytes());
         assert_eq!(
-            memory_speed(&data, OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED, OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED),
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ),
             Some(70000)
         );
         assert_eq!(
@@ -577,7 +530,11 @@ mod tests {
         system[4..6].copy_from_slice(&1u16.to_le_bytes());
 
         let mut table = dmi_record(SmbiosType::MEMORY_DEVICE.0, video, &["VIDEO"]);
-        table.extend(dmi_record(SmbiosType::MEMORY_DEVICE.0, system, &["DIMM_A1"]));
+        table.extend(dmi_record(
+            SmbiosType::MEMORY_DEVICE.0,
+            system,
+            &["DIMM_A1"],
+        ));
         table.extend(memory_array(2, 4));
         table.extend(memory_array(1, MemoryArrayUse::SYSTEM_MEMORY.0));
         table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[]));
@@ -594,11 +551,7 @@ mod tests {
         let mut video_device = vec![0; MIN_MEMORY_DEVICE_LENGTH];
         video_device[4..6].copy_from_slice(&2u16.to_le_bytes());
         table.extend(dmi_record(SmbiosType::MEMORY_DEVICE.0, video_device, &[]));
-        table.extend(dmi_record(
-            SmbiosType::END_OF_TABLE.0,
-            vec![0; 4],
-            &[],
-        ));
+        table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[]));
 
         assert!(matches!(
             memory_devices(&table),
@@ -609,11 +562,7 @@ mod tests {
     #[test]
     fn short_memory_array_returns_invalid_data() {
         let mut table = dmi_record(SmbiosType::MEMORY_ARRAY.0, vec![0; 6], &[]);
-        table.extend(dmi_record(
-            SmbiosType::END_OF_TABLE.0,
-            vec![0; 4],
-            &[],
-        ));
+        table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[]));
 
         assert!(matches!(
             memory_devices(&table),
@@ -638,11 +587,7 @@ mod tests {
             module,
             &["DIMM_A1"],
         ));
-        table.extend(dmi_record(
-            SmbiosType::END_OF_TABLE.0,
-            vec![0; 4],
-            &[],
-        ));
+        table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &[]));
 
         let devices = memory_devices(&table).unwrap();
         assert_eq!(devices.len(), 1);
@@ -709,27 +654,41 @@ mod tests {
             .copy_from_slice(&0xffffu16.to_le_bytes());
         assert_eq!(module_size_bytes(&data), None);
         assert_eq!(
-            memory_speed(&data, OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED, OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED),
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ),
             None
         );
 
         data[OFFSET_MEMORY_DEVICE_EXTENDED_SIZE..OFFSET_MEMORY_DEVICE_EXTENDED_SIZE + 4]
             .copy_from_slice(&0x8000_8000u32.to_le_bytes());
-        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
+        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
             .copy_from_slice(&0x8001_0000u32.to_le_bytes());
         assert_eq!(module_size_bytes(&data), None);
         assert_eq!(
-            memory_speed(&data, OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED, OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED),
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ),
             None
         );
 
         data[OFFSET_MEMORY_DEVICE_EXTENDED_SIZE..OFFSET_MEMORY_DEVICE_EXTENDED_SIZE + 4]
             .copy_from_slice(&32768u32.to_le_bytes());
-        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
+        data[OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ..OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED + 4]
             .copy_from_slice(&70000u32.to_le_bytes());
         assert_eq!(module_size_bytes(&data), Some(32 * 1024 * 1024 * 1024));
         assert_eq!(
-            memory_speed(&data, OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED, OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED),
+            memory_speed(
+                &data,
+                OFFSET_MEMORY_DEVICE_CONFIGURED_SPEED,
+                OFFSET_MEMORY_DEVICE_EXTENDED_CONFIGURED_SPEED
+            ),
             Some(70000)
         );
     }
@@ -900,7 +859,11 @@ mod tests {
         ));
 
         table.truncate(marker_start);
-        table.extend(dmi_record(SmbiosType::END_OF_TABLE.0, vec![0; 4], &["extra"]));
+        table.extend(dmi_record(
+            SmbiosType::END_OF_TABLE.0,
+            vec![0; 4],
+            &["extra"],
+        ));
         assert!(matches!(
             memory_devices_with_entry_point(&table, &header),
             Err(RaminfoError::InvalidData(message)) if message.contains("marcador")
