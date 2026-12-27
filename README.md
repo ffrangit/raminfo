@@ -2,7 +2,7 @@
 
 > **Información de la memoria RAM en Linux, sin intermediarios.**
 >
-> Inventario de módulos mediante SMBIOS y uso actual de RAM y swap mediante `/proc/meminfo`.
+> Inventario de módulos mediante SMBIOS y uso de RAM y swap mediante `/proc/meminfo`.
 
 `raminfo` es una herramienta de línea de comandos escrita en **Rust** para consultar la memoria instalada y su uso en Linux. Lee los datos de memoria directamente del kernel. El aviso opcional de actualizaciones consulta GitHub mediante `curl`.
 
@@ -17,11 +17,9 @@
 - Consultar capacidad, ranks, anchos de datos y anchos totales.
 - Mostrar velocidades y voltajes reportados por el firmware.
 - Medir una instantánea del uso de RAM y swap.
+- Monitorizar RAM y swap en la terminal con un historial de 60 segundos.
 - Obtener la salida en texto legible o en JSON para automatización.
 - Funcionar como ejecutable y como biblioteca Rust.
-
-> [!IMPORTANT]
-> `raminfo` muestra una **instantánea** al ejecutarse. No es un monitor en tiempo real, no modifica la configuración de memoria y no instala controladores.
 
 ---
 
@@ -69,7 +67,7 @@ El parser recorre las estructuras binarias SMBIOS y localiza:
 
 La asociación se realiza mediante los handles SMBIOS, sin depender de que el array aparezca antes que sus dispositivos. Los dispositivos lógicos no volátiles se excluyen del inventario físico.
 
-Para `--usage`, el programa no accede a SMBIOS. Calcula:
+`--usage` y `--watch` calculan el uso a partir de `/proc/meminfo`:
 
 ```text
 RAM usada estimada = MemTotal - MemAvailable
@@ -197,7 +195,7 @@ Puedes volver a ejecutar el instalador después de una interrupción. Cargo reut
 
 ### Avisos de actualización
 
-Al instalar con el script desde una copia oficial limpia de un commit publicado en `main`, el ejecutable registra ese commit. Después de un comando exitoso en una terminal interactiva sin privilegios, `raminfo` puede consultar GitHub. Si `main` ha avanzado, el aviso se escribe en `stderr` y sugiere ejecutar `./install.sh --update` desde el repositorio. Los informes de texto y JSON se siguen escribiendo en `stdout`.
+Al instalar con el script desde una copia oficial limpia de un commit publicado en `main`, el ejecutable registra ese commit. Al terminar un informe o mostrar la ayuda en una terminal interactiva sin privilegios, `raminfo` puede consultar GitHub. Si `main` ha avanzado, el aviso se escribe en `stderr` y sugiere ejecutar `./install.sh --update` desde el repositorio. Los informes de texto y JSON se siguen escribiendo en `stdout`.
 
 La consulta se realiza como máximo una vez por día UTC y por commit. El resultado se guarda en `$XDG_CACHE_HOME/raminfo` o, por defecto, en `~/.cache/raminfo`. Las ejecuciones con `sudo` o con la salida redirigida omiten la consulta. Puedes desactivarla con `RAMINFO_NO_UPDATE_CHECK=1`. Si GitHub o `curl` no están disponibles, el comando local sigue funcionando.
 
@@ -250,6 +248,7 @@ Si `/usr/local/bin` no está incluido en `PATH`, utiliza la ruta completa `/usr/
 | `--slot NOMBRE` | Selecciona ranuras cuyo nombre SMBIOS coincida exactamente, ignorando mayúsculas ASCII | Compatible con `--all` y `--json` |
 | `--all` | Incluye ranuras vacías | Compatible con `--slot` y `--json` |
 | `--usage` | Muestra uso de RAM y swap sin leer SMBIOS | Compatible con `--json`; incompatible con `--slot` y `--all` |
+| `--watch` | Abre el monitor de RAM y swap en una terminal interactiva | Opción independiente |
 | `-h`, `--help` | Muestra la ayuda | No requiere acceso a SMBIOS ni a `/proc/meminfo` |
 
 `--slot` solo puede indicarse una vez y requiere un nombre no vacío. Si el firmware repite el mismo nombre, se muestran todas las coincidencias. Para seleccionar una ranura vacía debes añadir `--all`.
@@ -264,9 +263,22 @@ Si `/usr/local/bin` no está incluido en `PATH`, utiliza la ruta completa `/usr/
 | `raminfo --slot NOMBRE` | SMBIOS y `/proc/meminfo` | **Sí**, si DMI está restringido |
 | `raminfo --usage` | Solo `/proc/meminfo` | **No** |
 | `raminfo --usage --json` | Solo `/proc/meminfo` | **No** |
+| `raminfo --watch` | Solo `/proc/meminfo` | **No** |
 | `raminfo --help` | Ninguna fuente del sistema | **No** |
 
-Los permisos dependen del modo de consulta. El inventario requiere acceso a los archivos SMBIOS. El uso de memoria en texto o JSON funciona con acceso a `/proc/meminfo`.
+Los permisos dependen del modo de consulta. El inventario requiere acceso a los archivos SMBIOS. Los informes de uso y el monitor funcionan con acceso a `/proc/meminfo`.
+
+### Monitor en terminal
+
+```bash
+raminfo --watch
+```
+
+El monitor muestra las mismas cifras que `--usage` desde la primera lectura y las actualiza cada segundo. RAM y swap tienen su propia barra de ocupación y un gráfico de los últimos 60 segundos con escala fija de 0–100 %. El historial se llena con las lecturas de la sesión. En equipos sin swap, el panel indica «Sin swap».
+
+Los paneles se apilan al estrechar la terminal. Si hay poco espacio, se priorizan las cifras y las teclas de salida. Usa `NO_COLOR=1 raminfo --watch` para ver el monitor en monocromo. Pulsa `q`, `Esc` o `Ctrl+C` para salir y recuperar la pantalla anterior.
+
+Si falla una lectura durante la sesión, el monitor conserva las últimas cifras, las marca como desactualizadas y vuelve a intentar al segundo siguiente. La sesión es local y puede cerrarse aunque haya una consulta de actualizaciones en curso. Para guardar una instantánea en un archivo o enviarla a otro programa, usa `raminfo --usage`.
 
 ### Ejemplos
 
@@ -406,7 +418,8 @@ raminfo/
 │   ├── meminfo.rs
 │   ├── output.rs
 │   ├── errors.rs
-│   └── update.rs
+│   ├── update.rs
+│   └── watch.rs
 └── tests/
     ├── integration.rs
     └── fixtures/
@@ -433,6 +446,7 @@ raminfo/
 | `src/output.rs` | Genera los informes de texto y JSON |
 | `src/errors.rs` | Define `RaminfoError`, el tipo `Result` y los mensajes de error |
 | `src/update.rs` | Consulta actualizaciones de GitHub, conserva el resultado en caché y emite el aviso en la terminal |
+| `src/watch.rs` | Gestiona las lecturas periódicas, el historial y los paneles del monitor |
 | `tests/integration.rs` | Prueba el parser, los informes y el ejecutable completo |
 | `tests/fixtures/` | Contiene tablas DMI y contenido de meminfo usados en las pruebas |
 
@@ -442,6 +456,8 @@ raminfo/
 |---|---|
 | `serde` | Serialización de los informes y deserialización de la respuesta de actualizaciones |
 | `serde_json` | Generación de los informes JSON y lectura de la comparación de commits de GitHub |
+| `ratatui` | Diseño y dibujo de los paneles del monitor |
+| `crossterm` | Control de la terminal y eventos de teclado y redimensionado |
 | `fastrand` | Mutaciones deterministas de tablas SMBIOS durante las pruebas; solo desarrollo |
 
 ---

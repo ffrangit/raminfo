@@ -258,6 +258,7 @@ fn executable_help_succeeds_and_documents_usage() {
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
     assert!(stdout.contains("Uso: raminfo"));
     assert!(stdout.contains("--usage"));
+    assert!(stdout.contains("--watch"));
     assert!(stdout.contains("--slot NOMBRE"));
 }
 
@@ -302,4 +303,18 @@ fn executable_usage_succeeds_without_smbios_access() {
     assert!(stdout.contains("USO DE MEMORIA"));
     assert!(stdout.contains("RAM total:"));
     assert!(stdout.contains("Swap usada:"));
+}
+
+#[test]
+fn executable_watch_with_redirected_output_suggests_usage() {
+    let output = Command::new(env!("CARGO_BIN_EXE_raminfo"))
+        .arg("--watch")
+        .output()
+        .expect("run raminfo --watch with redirected output");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(stderr.contains("--watch requiere una terminal"));
+    assert!(stderr.contains("--usage"));
 }

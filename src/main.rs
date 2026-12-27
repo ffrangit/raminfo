@@ -10,16 +10,14 @@ use dmi::MemoryDevice;
 use errors::{RaminfoError, Result, escape_terminal_text};
 
 mod update;
+mod watch;
 
 const MEMINFO: &str = "/proc/meminfo";
 
 fn main() {
-    match run() {
-        Ok(()) => update::notify(),
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "Error: {error}");
-            std::process::exit(1);
-        }
+    if let Err(error) = run() {
+        let _ = writeln!(io::stderr().lock(), "Error: {error}");
+        std::process::exit(1);
     }
 }
 
@@ -32,17 +30,29 @@ fn run() -> Result<()> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let options = match Options::parse(args).map_err(RaminfoError::InvalidInput)? {
-        Command::Help => {
-            return write_output(io::stdout().lock(), &format!("{}\n", cli::HELP));
-        }
-        Command::Run(options) => options,
-    };
+    match Options::parse(args).map_err(RaminfoError::InvalidInput)? {
+        Command::Help => write_output(io::stdout().lock(), &format!("{}\n", cli::HELP)),
+        Command::Run(options) => run_report(&options),
+        Command::Watch => return watch::run(read_memory_usage),
+    }?;
+    update::notify();
+    Ok(())
+}
 
-    let meminfo_content = fs::read_to_string(MEMINFO)?;
+fn read_meminfo() -> Result<String> {
+    fs::read_to_string(MEMINFO).map_err(|source| RaminfoError::Io {
+        context: Some(format!("no se puede leer {MEMINFO}")),
+        source,
+    })
+}
 
+fn read_memory_usage() -> Result<meminfo::MemoryUsage> {
+    meminfo::memory_usage(&read_meminfo()?)
+}
+
+fn run_report(options: &Options) -> Result<()> {
     if options.usage {
-        let usage = meminfo::memory_usage(&meminfo_content)?;
+        let usage = read_memory_usage()?;
         let report = if options.json {
             output::usage_json_report(&usage)
         } else {
@@ -51,10 +61,11 @@ fn run() -> Result<()> {
         return write_output(io::stdout().lock(), &report);
     }
 
+    let meminfo_content = read_meminfo()?;
     let table = dmi::read_dmi_table(Path::new(dmi::DMI_TABLE))?;
     let entry_point = dmi::read_dmi_table(Path::new(dmi::SMBIOS_ENTRY_POINT))?;
     let modules = dmi::memory_devices_with_entry_point(&table, &entry_point)?;
-    let selected = select_modules(&modules, &options)?;
+    let selected = select_modules(&modules, options)?;
     let total_bytes = meminfo::system_memory_bytes(&meminfo_content)?;
 
     let report = if options.json {

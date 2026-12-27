@@ -11,6 +11,7 @@ pub struct Options {
 pub enum Command {
     Help,
     Run(Options),
+    Watch,
 }
 
 impl Options {
@@ -23,6 +24,7 @@ impl Options {
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
         let mut options = Self::default();
+        let mut watch = false;
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -30,6 +32,8 @@ impl Options {
                 "--json" => options.json = true,
                 "--all" => options.all = true,
                 "--usage" => options.usage = true,
+                "--watch" if !watch => watch = true,
+                "--watch" => return Err("--watch solo puede indicarse una vez".to_owned()),
                 "--slot" => {
                     if options.slot.is_some() {
                         return Err("--slot solo puede indicarse una vez".to_owned());
@@ -49,6 +53,12 @@ impl Options {
                 }
             }
         }
+        if watch {
+            if options.json || options.slot.is_some() || options.all || options.usage {
+                return Err("--watch se usa sin --json, --slot, --all ni --usage".to_owned());
+            }
+            return Ok(Command::Watch);
+        }
         options.validate()?;
         Ok(Command::Run(options))
     }
@@ -56,12 +66,15 @@ impl Options {
 
 pub const HELP: &str = "Uso: raminfo [--json] [--slot NOMBRE] [--all]\n\
      raminfo --usage [--json]\n\
+     raminfo --watch\n\
 \n\
 Opciones:\n\
   --json          Muestra la salida como JSON.\n\
   --slot NOMBRE   Muestra la ranura indicada (sin distinguir mayúsculas ASCII).\n\
   --all           Incluye las ranuras vacías.\n\
   --usage         Muestra el uso actual de RAM y swap sin requerir SMBIOS.\n\
+  --watch         Monitoriza RAM y swap cada segundo sin sudo.\n\
+                  Sal con q, Esc o Ctrl+C.\n\
   -h, --help      Muestra esta ayuda.";
 
 #[cfg(test)]
@@ -96,5 +109,19 @@ mod tests {
         assert!(options.usage && options.json);
         assert!(Options::parse(["--usage", "--all"].map(str::to_owned)).is_err());
         assert!(Options::parse(["--usage", "--slot", "Slot A"].map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn watch_is_a_standalone_command() {
+        assert!(matches!(
+            Options::parse(["--watch".to_owned()]),
+            Ok(Command::Watch)
+        ));
+        for other in ["--json", "--all", "--usage", "--watch"] {
+            assert!(Options::parse(["--watch", other].map(str::to_owned)).is_err());
+            assert!(Options::parse([other, "--watch"].map(str::to_owned)).is_err());
+        }
+        assert!(Options::parse(["--watch", "--slot", "Slot A"].map(str::to_owned)).is_err());
+        assert!(Options::parse(["--slot", "Slot A", "--watch"].map(str::to_owned)).is_err());
     }
 }

@@ -204,7 +204,7 @@ pub fn json_report(total_bytes: u64, modules: &[&MemoryDevice]) -> String {
         .expect("la serialización del inventario a JSON no debería fallar")
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
     const GIB: u64 = MIB * 1024;
