@@ -21,9 +21,8 @@ use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
-    symbols::Marker,
     text::{Line, Span},
-    widgets::{Axis, Block, Chart, Dataset, Paragraph},
+    widgets::{Block, Paragraph},
 };
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -203,7 +202,7 @@ fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
 
     let halves = [Constraint::Fill(1), Constraint::Fill(1)];
     let [ram, swap] = if body.width >= 76 {
-        Layout::horizontal(halves).areas(body)
+        Layout::horizontal(halves).spacing(2).areas(body)
     } else {
         Layout::vertical(halves).areas(body)
     };
@@ -278,17 +277,16 @@ fn render_panel(frame: &mut Frame<'_>, area: Rect, panel: Panel<'_>) {
         return;
     }
 
+    let [summary, mut plot] = Layout::vertical([Constraint::Length(6), Constraint::Min(0)])
+        .spacing(u16::from(area.height >= 12))
+        .areas(area);
     let block = Block::bordered()
         .title(Span::styled(format!(" {title} "), heading))
         .border_style(style);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [figures, bar, plot] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(inner);
+    let inner = block.inner(summary);
+    frame.render_widget(block, summary);
+    let [figures, bar] =
+        Layout::vertical([Constraint::Length(3), Constraint::Length(1)]).areas(inner);
     frame.render_widget(
         Paragraph::new(vec![Line::from(total), Line::from(free), Line::from(used)]),
         figures,
@@ -308,25 +306,92 @@ fn render_panel(frame: &mut Frame<'_>, area: Rect, panel: Panel<'_>) {
         bar,
     );
     if plot.height >= 4 {
-        frame.render_widget(
-            Chart::new(vec![
-                Dataset::default()
-                    .data(&panel.points)
-                    .marker(Marker::Braille)
-                    .style(style),
-            ])
-            .x_axis(
-                Axis::default()
-                    .bounds([-WINDOW.as_secs_f64(), 0.0])
-                    .labels(["−60 s", "Ahora"]),
-            )
-            .y_axis(
-                Axis::default()
-                    .bounds([0.0, 100.0])
-                    .labels(["0 %", "100 %"]),
-            ),
-            plot,
-        );
+        // Las celdas de terminal suelen ser el doble de altas que de anchas.
+        let width = plot
+            .width
+            .min(plot.height.saturating_mul(2).saturating_add(4).max(32));
+        plot.x += (plot.width - width) / 2;
+        plot.width = width;
+        plot.height = plot.height.min((width - 4) / 2);
+        render_history(frame, plot, &panel.points, style);
+    }
+}
+
+fn history_columns(points: &[(f64, f64)], width: u16) -> Vec<Option<f64>> {
+    let mut columns = vec![None; usize::from(width)];
+    let mut previous = None;
+    for &(time, usage) in points {
+        // Reservar el extremo derecho para la lectura actual.
+        let age = -time * f64::from(width - 1) / WINDOW.as_secs_f64();
+        let x = usize::from(width - 1) - age.ceil() as usize;
+
+        // Unir solo lecturas consecutivas. Un fallo o una pausa deja un hueco.
+        if let Some((last_time, last_x, last_usage)) = previous {
+            if x > last_x + 1 && time - last_time <= INTERVAL.as_secs_f64() * 1.5 {
+                for (i, column) in columns[last_x + 1..x].iter_mut().enumerate() {
+                    let progress = (i + 1) as f64 / (x - last_x) as f64;
+                    *column = Some(last_usage + (usage - last_usage) * progress);
+                }
+            }
+        }
+        // Si varias lecturas comparten una columna, conservar el pico.
+        columns[x] = Some(usage.max(columns[x].unwrap_or(usage)));
+        previous = Some((time, x, usage));
+    }
+    columns
+}
+
+fn render_history(frame: &mut Frame<'_>, area: Rect, points: &[(f64, f64)], style: Style) {
+    let block = Block::bordered()
+        .border_style(style)
+        .title_bottom(" −60 s ")
+        .title_bottom(Line::from(" Ahora ").right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [scale, graph] =
+        Layout::horizontal([Constraint::Length(6), Constraint::Fill(1)]).areas(inner);
+    let buffer = frame.buffer_mut();
+    let bottom = graph.bottom() - 1;
+    let row_at =
+        |percent: f64| bottom - (percent / 100.0 * f64::from(graph.height - 1)).round() as u16;
+    buffer.set_string(scale.x, scale.y, "100 %", Style::new());
+    buffer.set_string(scale.x, bottom, "  0 %", Style::new());
+    if graph.height >= 5 {
+        buffer.set_string(scale.x, row_at(50.0), " 50 %", Style::new());
+    }
+
+    let ridge = style.add_modifier(Modifier::BOLD);
+    let fill = style.add_modifier(Modifier::DIM);
+    let columns = history_columns(points, graph.width);
+    let mut previous_y = None;
+    for (i, &usage) in columns.iter().enumerate() {
+        let Some(usage) = usage else {
+            previous_y = None;
+            continue;
+        };
+        let x = graph.left() + i as u16;
+        let y = row_at(usage);
+        let last = previous_y.unwrap_or(y);
+        let next = columns
+            .get(i + 1)
+            .copied()
+            .flatten()
+            .map(row_at)
+            .unwrap_or(y);
+        let slope = match y.cmp(&last) {
+            std::cmp::Ordering::Less if next > y => '^',
+            std::cmp::Ordering::Less => '/',
+            std::cmp::Ordering::Greater => '\\',
+            std::cmp::Ordering::Equal => '_',
+        };
+        for row in y + 1..=bottom {
+            buffer[(x, row)].set_char(':').set_style(fill);
+        }
+        for row in y.min(last) + 1..y.max(last) {
+            buffer[(x, row)].set_char('|').set_style(ridge);
+        }
+        buffer[(x, y)].set_char(slope).set_style(ridge);
+        previous_y = Some(y);
     }
 }
 
@@ -409,16 +474,45 @@ mod tests {
         let (rows, colors) = dashboard(&monitor, 96, 18, false);
         assert!(rows[0].contains("RAM") && rows[0].contains("Swap"));
         let screen = rows.join("\n");
-        for label in ["│100 %", "│0 %", "−60 s", "Ahora"] {
+        for label in ["│100 %", "│  0 %", "−60 s", "Ahora"] {
             assert_eq!(screen.matches(label).count(), 2, "{screen}");
         }
-        assert!(screen.contains("█") && screen.contains("░"));
-        assert!(
-            screen
-                .chars()
-                .any(|symbol| matches!(symbol, '\u{2801}'..='\u{28ff}'))
-        );
+        assert!(rows[4].contains('█') && rows[4].contains('░'));
+        assert_eq!(rows[5].matches('┘').count(), 2);
+        assert!(rows[6].trim().is_empty());
+        assert_eq!(rows[7].matches('┌').count(), 2);
+        assert!(rows[8].contains("_│"));
+        assert!(rows[15].contains(":│") && rows[15].contains("_│"));
         assert!(colors.iter().all(|color| *color == Color::Reset));
+    }
+
+    #[test]
+    fn history_interpolates_neighbors_leaves_gaps_and_preserves_peaks() {
+        let points = [(-4.0, 0.0), (-3.0, 80.0), (-1.0, 25.0), (0.0, 50.0)];
+        let wide = history_columns(&points, 121);
+        assert!(wide[..112].iter().all(Option::is_none));
+        assert_eq!(wide[112..115], [Some(0.0), Some(40.0), Some(80.0)]);
+        assert_eq!(wide[115..118], [None; 3]);
+        assert_eq!(wide[118..], [Some(25.0), Some(37.5), Some(50.0)]);
+        assert_eq!(history_columns(&points, 6)[4..], [Some(80.0), Some(50.0)]);
+    }
+
+    #[test]
+    fn history_draws_filled_ascii_slopes_below_each_bar() {
+        let mut monitor = Monitor::start(|| reading(1000, 1024, 24)).unwrap();
+        let start = monitor.observed_at;
+        for i in 1_u32..60 {
+            let free = u64::from((i % 20).abs_diff(10) * 100);
+            monitor.refresh(start + i * INTERVAL, reading(free, 1024, 1024 - free));
+        }
+        for (width, height) in [(100, 25), (54, 40)] {
+            let (rows, _) = dashboard(&monitor, width, height, false);
+            let screen = rows.join("\n");
+            assert_eq!(screen.matches("Ahora").count(), 2);
+            for mark in ['/', '\\', '^', ':'] {
+                assert!(screen.matches(mark).count() >= 2, "{screen}");
+            }
+        }
     }
 
     #[test]

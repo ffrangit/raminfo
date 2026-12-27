@@ -274,7 +274,7 @@ Los permisos dependen del modo de consulta. El inventario requiere acceso a los 
 raminfo --watch
 ```
 
-El monitor muestra las mismas cifras que `--usage` desde la primera lectura y las actualiza cada segundo. RAM y swap tienen su propia barra de ocupación y un gráfico de los últimos 60 segundos con escala fija de 0–100 %. El historial se llena con las lecturas de la sesión. En equipos sin swap, el panel indica «Sin swap».
+El monitor muestra las mismas cifras que `--usage` desde la primera lectura y las actualiza cada segundo. Debajo de cada barra de ocupación, un gráfico ASCII en su propio recuadro muestra los últimos 60 segundos de uso con escala fija de 0–100 %. El historial se llena desde la derecha con las lecturas de la sesión. La altura del área sombreada indica el porcentaje de uso. En equipos sin swap, el panel indica «Sin swap».
 
 Los paneles se apilan al estrechar la terminal. Si hay poco espacio, se priorizan las cifras y las teclas de salida. Usa `NO_COLOR=1 raminfo --watch` para ver el monitor en monocromo. Pulsa `q`, `Esc` o `Ctrl+C` para salir y recuperar la pantalla anterior.
 
