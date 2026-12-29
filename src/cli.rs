@@ -77,6 +77,7 @@ Opciones:
   --all           Incluye las ranuras vacías.
   --usage         Muestra el uso actual de RAM y swap sin requerir SMBIOS.
   --watch         Monitoriza RAM y swap cada segundo sin sudo.
+                  Pulsa p para mostrar u ocultar los procesos por RAM residente.
                   Sal con q, Esc o Ctrl+C.
   -h, --help      Muestra esta ayuda.";
 

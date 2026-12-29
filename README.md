@@ -35,6 +35,7 @@ Para consultar una ranura vacía, combina `--slot` con `--all`. Puedes añadir `
 
 Ejecuta `raminfo --watch` como opción independiente en una terminal interactiva. Los paneles de RAM y swap se actualizan cada segundo. Debajo de cada barra, un gráfico muestra los últimos 60 segundos de uso en una escala de 0 a 100 %. La lectura más reciente aparece a la derecha.
 
+- Pulsa **`p`** para mostrar u ocultar los procesos visibles que más RAM residente (RSS) usan. La RSS incluye memoria compartida.
 - Para salir, pulsa **`q`**, **`Esc`** o **`Ctrl+C`**.
 - Para ver los gráficos en monocromo, usa `NO_COLOR=1 raminfo --watch`.
 
@@ -55,7 +56,7 @@ cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Para probar el instalador y la terminal en Linux, ejecuta `cargo build --locked` y luego `python3 -B -m unittest discover -s tests` como usuario normal. Estas pruebas requieren Python 3.11 o posterior y `jq`.
+Para probar el instalador y la terminal en Linux, ejecuta las pruebas de Rust anteriores y `cargo build --locked`. Luego ejecuta `python3 -B -m unittest discover -s tests` como usuario normal. Estas pruebas requieren Python 3.11 o posterior y `jq`.
 
 Definí la arquitectura, los requisitos y el diseño de `raminfo`. Usé modelos de IA de forma intensiva para generar código, explorar alternativas y depurar el programa.
 

@@ -2,6 +2,7 @@ use std::{
     collections::VecDeque,
     env,
     io::{self, IsTerminal},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +17,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use raminfo::{
-    errors::{RaminfoError, Result},
+    errors::{RaminfoError, Result, escape_terminal_text},
     meminfo::MemoryUsage,
     output::format_bytes,
 };
@@ -34,11 +35,28 @@ use signal_hook::{
     flag,
 };
 
+mod processes;
+mod ranking;
+
+use ranking::{Ranking, RankingView, ReadProcesses};
+
 const INTERVAL: Duration = Duration::from_secs(1);
 const WINDOW: Duration = Duration::from_secs(60);
 const EXIT_KEYS: &str = "q/Esc/Ctrl+C Salir";
+const SIDE_BY_SIDE_WIDTH: u16 = 76;
+const GRAPH_AREA_HEIGHT: u16 = 13;
 
-pub(super) fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
+pub(super) fn run(read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result<()> {
+    run_with_process_scan(
+        read_usage,
+        Arc::new(|cancelled| processes::read_ranked(Path::new("/proc"), cancelled)),
+    )
+}
+
+fn run_with_process_scan(
+    mut read_usage: impl FnMut() -> Result<MemoryUsage>,
+    scan: ReadProcesses,
+) -> Result<()> {
     let stdout = io::stdout();
     if !stdout.is_terminal() || !io::stdin().is_terminal() {
         return Err(RaminfoError::InvalidInput(
@@ -57,8 +75,9 @@ pub(super) fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result
     event::poll(Duration::ZERO)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
+    let mut ranking = Ranking::default();
     let mut next_sample = monitor.observed_at + INTERVAL;
-    terminal.draw(|frame| render(frame, &monitor, colors))?;
+    terminal.draw(|frame| render(frame, &monitor, colors, None))?;
     while !shutdown.load(Ordering::Relaxed) {
         // Bound signal latency even when the terminal is idle.
         let wait = next_sample.saturating_duration_since(Instant::now());
@@ -66,6 +85,14 @@ pub(super) fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result
         if event::poll(wait.min(Duration::from_millis(100)))? {
             match event::read()? {
                 Event::Key(key) if is_exit_key(key) => return Ok(()),
+                Event::Key(key)
+                    if key.code == KeyCode::Char('p')
+                        && key.kind == KeyEventKind::Press
+                        && key.modifiers.is_empty() =>
+                {
+                    ranking.toggle(Instant::now());
+                    redraw = true;
+                }
                 Event::Resize(..) => redraw = true,
                 _ => {}
             }
@@ -81,8 +108,10 @@ pub(super) fn run(mut read_usage: impl FnMut() -> Result<MemoryUsage>) -> Result
             redraw = true;
         }
 
+        let now = Instant::now();
+        redraw |= ranking.refresh(now, &scan);
         if redraw {
-            terminal.draw(|frame| render(frame, &monitor, colors))?;
+            terminal.draw(|frame| render(frame, &monitor, colors, ranking.view(now)))?;
         }
     }
     Ok(())
@@ -205,12 +234,31 @@ struct Panel<'a, I> {
     points: I,
 }
 
-fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
+fn render(
+    frame: &mut Frame<'_>,
+    monitor: &Monitor,
+    colors: bool,
+    ranking: Option<RankingView<'_>>,
+) {
     let area = frame.area();
-    let mut footer = vec![Line::from(EXIT_KEYS)];
+    let action = if ranking.is_some() {
+        "p Ocultar"
+    } else {
+        "p Procesos"
+    };
+    let keys = if area.width >= 33 {
+        format!("{EXIT_KEYS}  ·  {action}")
+    } else if area.width >= 20 {
+        format!("q Salir · {action}")
+    } else {
+        "q · p".to_owned()
+    };
+    let mut footer = vec![Line::from(keys)];
     if monitor.stale() {
-        if area.width >= 44 {
-            footer[0] = Line::from(format!("{EXIT_KEYS}  ·  Datos desactualizados"));
+        if area.width >= 58 {
+            footer[0] = Line::from(format!(
+                "{EXIT_KEYS}  ·  {action}  ·  Datos desactualizados"
+            ));
         } else if area.height >= 4 {
             footer.push(Line::from("Datos desactualizados"));
         } else {
@@ -226,8 +274,87 @@ fn render(frame: &mut Frame<'_>, monitor: &Monitor, colors: bool) {
         Layout::vertical([Constraint::Min(0), Constraint::Length(footer.len() as u16)]).areas(area);
     frame.render_widget(Paragraph::new(footer), controls);
 
+    match ranking {
+        Some(ranking) => {
+            let (usage, table) = ranking_layout(body);
+            render_ranking(frame, table, ranking);
+            if let Some(usage) = usage {
+                render_usage(frame, usage, monitor, colors);
+            }
+        }
+        None => render_usage(frame, body, monitor, colors),
+    }
+}
+
+fn ranking_layout(body: Rect) -> (Option<Rect>, Rect) {
+    const TABLE_WIDTH: u16 = 36;
+    const TABLE_MAX_HEIGHT: u16 = processes::LIMIT as u16 + 4;
+    const TABLE_MIN_HEIGHT: u16 = 5;
+
+    if body.width >= SIDE_BY_SIDE_WIDTH + 2 + TABLE_WIDTH && body.height >= GRAPH_AREA_HEIGHT {
+        let [usage, table] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(TABLE_WIDTH)])
+                .spacing(2)
+                .areas(body);
+        return (Some(usage), table);
+    }
+
+    let graph_rows = if body.width >= SIDE_BY_SIDE_WIDTH {
+        GRAPH_AREA_HEIGHT
+    } else {
+        2 * GRAPH_AREA_HEIGHT
+    };
+    let spare = body.height.saturating_sub(graph_rows + 1);
+    if body.width >= 26 && spare >= TABLE_MIN_HEIGHT {
+        let [usage, table] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(spare.min(TABLE_MAX_HEIGHT)),
+        ])
+        .spacing(1)
+        .areas(body);
+        return (Some(usage), table);
+    }
+    (None, body)
+}
+
+fn render_ranking(frame: &mut Frame<'_>, area: Rect, ranking: RankingView<'_>) {
+    let block = Block::bordered().title(" Procesos visibles por RSS ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = match ranking {
+        RankingView::Loading => vec![Line::from("Cargando…")],
+        RankingView::Unavailable => vec![Line::from("No disponible")],
+        RankingView::Results { rows, age, stale } => {
+            let status = if stale {
+                format!("Desactualizado · {} s", age.as_secs())
+            } else {
+                format!("Hace {} s", age.as_secs())
+            };
+            let mut lines = vec![Line::from(status)];
+            if rows.is_empty() {
+                lines.push(Line::from("Sin procesos visibles"));
+            } else if inner.width < 25 || inner.height < 3 {
+                lines.insert(0, Line::from("Amplía la terminal"));
+            } else {
+                lines.push(Line::from(format!("{:>10} {:>12}  NOMBRE", "PID", "RSS")));
+                lines.extend(rows.iter().take(usize::from(inner.height - 2)).map(|row| {
+                    Line::from(format!(
+                        "{:>10} {:>12}  {}",
+                        row.pid,
+                        format_bytes(row.rss_bytes),
+                        escape_terminal_text(&row.name)
+                    ))
+                }));
+            }
+            lines
+        }
+    };
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_usage(frame: &mut Frame<'_>, body: Rect, monitor: &Monitor, colors: bool) {
     let halves = [Constraint::Fill(1), Constraint::Fill(1)];
-    let [ram, swap] = if body.width >= 76 {
+    let [ram, swap] = if body.width >= SIDE_BY_SIDE_WIDTH {
         Layout::horizontal(halves).spacing(2).areas(body)
     } else {
         Layout::vertical(halves).areas(body)
@@ -516,9 +643,19 @@ mod tests {
         height: u16,
         colors: bool,
     ) -> (Vec<String>, Vec<Color>) {
+        dashboard_with_ranking(monitor, width, height, colors, None)
+    }
+
+    fn dashboard_with_ranking(
+        monitor: &Monitor,
+        width: u16,
+        height: u16,
+        colors: bool,
+        ranking: Option<RankingView<'_>>,
+    ) -> (Vec<String>, Vec<Color>) {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| render(frame, monitor, colors))
+            .draw(|frame| render(frame, monitor, colors, ranking))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let rows = buffer
@@ -528,6 +665,90 @@ mod tests {
             .collect();
         let colors = buffer.content().iter().map(|cell| cell.fg).collect();
         (rows, colors)
+    }
+
+    #[test]
+    fn ranking_adapts_to_available_space_without_losing_the_history() {
+        let mut monitor = Monitor::start(|| reading(512, 1024, 512)).unwrap();
+        let rows = [processes::Process {
+            pid: 4020,
+            name: "ed\x1b".to_owned(),
+            rss_bytes: 128 * 1024 * 1024,
+        }];
+
+        for (width, height, shows_charts) in [(120, 24, true), (90, 24, true), (52, 25, false)] {
+            let (screen, _) = dashboard_with_ranking(
+                &monitor,
+                width,
+                height,
+                false,
+                Some(RankingView::Results {
+                    rows: &rows,
+                    age: Duration::ZERO,
+                    stale: false,
+                }),
+            );
+            assert!(screen.last().unwrap().contains("p Ocultar"));
+            let screen = screen.join("\n");
+            assert!(screen.contains("Procesos visibles por RSS"));
+            assert!(screen.contains("4020") && screen.contains("128.00 MiB"));
+            assert!(screen.contains(r"ed\u{1b}"));
+            assert_eq!(
+                screen.matches("Ahora").count(),
+                if shows_charts { 2 } else { 0 }
+            );
+        }
+
+        monitor.refresh(monitor.observed_at + INTERVAL, reading(256, 1024, 256));
+        assert_eq!(monitor.samples.len(), 2);
+        let (screen, _) = dashboard(&monitor, 52, 25, false);
+        let screen = screen.join("\n");
+        assert_eq!(screen.matches("Ahora").count(), 2);
+        assert!(screen.contains("p Procesos") && !screen.contains("4020"));
+    }
+
+    #[test]
+    fn ranking_distinguishes_loading_empty_and_failed_reads() {
+        let monitor = Monitor::start(|| reading(512, 1024, 512)).unwrap();
+        for (ranking, status) in [
+            (RankingView::Loading, "Cargando"),
+            (RankingView::Unavailable, "No disponible"),
+            (
+                RankingView::Results {
+                    rows: &[],
+                    age: Duration::ZERO,
+                    stale: false,
+                },
+                "Sin procesos visibles",
+            ),
+            (
+                RankingView::Results {
+                    rows: &[],
+                    age: Duration::from_secs(5),
+                    stale: true,
+                },
+                "Desactualizado",
+            ),
+        ] {
+            let (rows, _) = dashboard_with_ranking(&monitor, 52, 25, false, Some(ranking));
+            assert!(rows.iter().any(|row| row.contains(status)), "{rows:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a pseudoterminal"]
+    fn watch_with_blocked_process_scan() {
+        let ready = std::env::var_os("RAMINFO_TEST_SCAN_STARTED").unwrap();
+        run_with_process_scan(
+            crate::read_memory_usage,
+            Arc::new(move |_| {
+                std::fs::write(&ready, []).unwrap();
+                loop {
+                    std::thread::park();
+                }
+            }),
+        )
+        .unwrap();
     }
 
     #[test]
